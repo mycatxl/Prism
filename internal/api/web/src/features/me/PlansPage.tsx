@@ -187,7 +187,7 @@ function PurchaseDrawer({
   const [requestID] = useState(newRequestID);
   const [result, setResult] = useState<PurchaseResult | null>(null);
   const buyMutation = useMutation({
-    mutationFn: () => purchase(plan.id, requestID),
+    mutationFn: () => purchase(plan.id, requestID, plan.price_micro),
     onSuccess: (next) => {
       setResult(next);
       onCommitted(next);
@@ -201,6 +201,7 @@ function PurchaseDrawer({
   return (
     <InspectorDrawer
       open
+      dismissible={!buyMutation.isPending}
       onOpenChange={(open) => {
         if (!open) {
           buyMutation.reset();

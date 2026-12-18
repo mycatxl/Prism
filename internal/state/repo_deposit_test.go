@@ -214,6 +214,37 @@ func TestCreditDepositAcceptsLateDiscoveryInsideWindow(t *testing.T) {
 	}
 }
 
+func TestCreditTRXDepositUsesLockedUSDTMicroCreditAndReplayIsRejected(t *testing.T) {
+	repo := newTestStateRepo(t)
+	seedDepositUser(t, repo, "u-dep-trx")
+	intent := newDepositIntent("dep-trx", "u-dep-trx", 0, depositTestNowNs)
+	intent.Currency, intent.Address, intent.Contract, intent.Rate = "trx", "receiver", "", 0.125
+	if _, err := repo.InsertDepositIntent(intent, []int64{50_000_000}, depositTestNowNs); err != nil {
+		t.Fatalf("allocate: %v", err)
+	}
+	target := model.DepositTarget{Currency: "trx", Address: "receiver", Contract: ""}
+	blockTSNs := intent.CreatedAtNs + 1_000_000_000
+	credited, err := repo.CreditDeposit("tx-trx-fixture", 50_000_000, blockTSNs, depositTestNowNs, "tron-test-trx", blockTSNs/1_000_000, model.BalanceEntry{ID: "bl-trx"}, target)
+	if err != nil {
+		t.Fatalf("credit TRX: %v", err)
+	}
+	if credited.CreditMicro != 6_250_000 {
+		t.Fatalf("locked credit=%d, want 6250000", credited.CreditMicro)
+	}
+	balance, err := repo.GetBalance("u-dep-trx")
+	if err != nil || balance != credited.CreditMicro {
+		t.Fatalf("balance=%d err=%v want %d", balance, err, credited.CreditMicro)
+	}
+	_, err = repo.CreditDeposit("tx-trx-fixture", 50_000_000, blockTSNs, depositTestNowNs, "tron-test-trx", blockTSNs/1_000_000, model.BalanceEntry{ID: "bl-trx-replay"}, target)
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("replay err=%v, want conflict", err)
+	}
+	balance, err = repo.GetBalance("u-dep-trx")
+	if err != nil || balance != credited.CreditMicro {
+		t.Fatalf("replay balance=%d err=%v", balance, err)
+	}
+}
+
 // A transfer older than the intent that holds the amount is refused. This is the
 // rule that lets an amount be reused.
 func TestCreditDepositRejectsTransferOlderThanIntent(t *testing.T) {

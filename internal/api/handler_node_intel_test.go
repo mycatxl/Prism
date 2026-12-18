@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"prism/internal/intel"
+	"prism/internal/intel/checks"
 	"prism/internal/intel/jobs"
 	"prism/internal/intel/store"
 	"prism/internal/node"
@@ -30,13 +31,17 @@ func wireIntelForTest(t *testing.T, cp *service.ControlPlaneService) *intel.Serv
 	t.Cleanup(func() { _ = st.Close() })
 
 	svc, err := intel.NewService(intel.Options{
-		Store: st,
+		Store:       st,
+		CheckEngine: checks.NewEngine(checks.Options{Logf: func(string, ...any) {}}),
 		Scope: jobs.ScopeResolverFunc(func(context.Context, jobs.Scope) ([]string, error) {
 			return nil, nil
 		}),
 	})
 	if err != nil {
 		t.Fatalf("intel.NewService: %v", err)
+	}
+	if err := svc.ReloadSnapshot(context.Background()); err != nil {
+		t.Fatalf("reload intel snapshot: %v", err)
 	}
 	t.Cleanup(svc.Stop)
 	cp.Intel = svc
@@ -85,6 +90,10 @@ func TestHandleListNodes_IntelFieldShape(t *testing.T) {
 	addNodeForNodeListTest(t, cp, sub, unassessedRaw, "203.0.113.11")
 
 	now := time.Now().UTC()
+	chatgptRule, ok := svc.CheckEngine().Rule("chatgpt")
+	if !ok {
+		t.Fatal("chatgpt check rule is missing")
+	}
 	svc.Snapshot().SetAssessment(netip.MustParseAddr("203.0.113.10"), intel.AssessmentLite{
 		Score:      91,
 		Band:       intel.BandClean,
@@ -102,9 +111,11 @@ func TestHandleListNodes_IntelFieldShape(t *testing.T) {
 		ComputedAt: now.Add(-time.Minute).UnixNano(),
 	})
 	svc.Snapshot().SetCheck(assessedHash.Hex(), "chatgpt", intel.OutcomeLite{
-		Outcome:    intel.OutcomeAvailable,
-		ValidUntil: now.Add(time.Hour).UnixNano(),
-		ObservedAt: now.UnixNano(),
+		Outcome:      intel.OutcomeAvailable,
+		CheckVersion: chatgptRule.Version,
+		EgressIP:     "203.0.113.10",
+		ValidUntil:   now.Add(time.Hour).UnixNano(),
+		ObservedAt:   now.UnixNano(),
 	})
 	if err := svc.Store().UpsertNodeEgress(context.Background(), store.NodeEgress{
 		NodeHash: assessedHash.Hex(),
@@ -217,6 +228,10 @@ func TestHandleListNodes_IntelFilterQueryParameters(t *testing.T) {
 	addNodeForNodeListTest(t, cp, sub, poorRaw, "203.0.113.11")
 
 	now := time.Now().UTC()
+	chatgptRule, ok := svc.CheckEngine().Rule("chatgpt")
+	if !ok {
+		t.Fatal("chatgpt check rule is missing")
+	}
 	svc.Snapshot().SetAssessment(netip.MustParseAddr("203.0.113.10"), intel.AssessmentLite{
 		Score: 95, Band: intel.BandExcellent, Verdict: intel.VerdictFavorable, IPType: intel.IPTypeDatacenter,
 		Confidence: intel.ConfidenceHigh, State: intel.StateValid, Native: 1, ASN: 13335, Country: "JP",
@@ -228,7 +243,8 @@ func TestHandleListNodes_IntelFilterQueryParameters(t *testing.T) {
 		ValidUntil: now.Add(time.Hour).UnixNano(), ComputedAt: now.Add(-2 * time.Hour).UnixNano(),
 	})
 	svc.Snapshot().SetCheck(cleanHash.Hex(), "chatgpt", intel.OutcomeLite{
-		Outcome: intel.OutcomeAvailable, ValidUntil: now.Add(time.Hour).UnixNano(), ObservedAt: now.UnixNano(),
+		Outcome: intel.OutcomeAvailable, CheckVersion: chatgptRule.Version, EgressIP: "203.0.113.10",
+		ValidUntil: now.Add(time.Hour).UnixNano(), ObservedAt: now.UnixNano(),
 	})
 
 	for _, tt := range []struct {
@@ -279,6 +295,11 @@ func TestHandleListNodes_RejectsInvalidIntelFilters(t *testing.T) {
 		"country=japan",
 		"check=chatgpt",
 		"check=chatgpt:nonsense",
+		"check=chatgpt:blocked",
+		"check=chatgpt:region_limited",
+		"check=chatgpt:captcha",
+		"check=chatgpt:error",
+		"check=chatgpt:unknown",
 		strings.Repeat("check=x:available&", MaxNodeCheckFilters+1) + "check=x:available",
 	} {
 		t.Run(query, func(t *testing.T) {
@@ -288,6 +309,19 @@ func TestHandleListNodes_RejectsInvalidIntelFilters(t *testing.T) {
 			}
 			assertErrorCode(t, rec, "INVALID_ARGUMENT")
 		})
+	}
+}
+
+func TestParseCheckFilterRequiresAvailable(t *testing.T) {
+	for _, outcome := range []string{"blocked", "captcha", "error", "unknown", "region_limited", "available"} {
+		got, err := parseCheckFilter("chatgpt:" + outcome)
+		if outcome == "available" {
+			if err != nil || got.ID != "chatgpt" || got.Outcome != "available" {
+				t.Errorf("parseCheckFilter(available) = %+v, %v", got, err)
+			}
+		} else if err == nil {
+			t.Errorf("parseCheckFilter(%q) unexpectedly accepted a diagnostic outcome", outcome)
+		}
 	}
 }
 

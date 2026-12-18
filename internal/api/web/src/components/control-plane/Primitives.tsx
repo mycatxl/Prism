@@ -9,6 +9,7 @@ import {
   type HTMLAttributes,
   type InputHTMLAttributes,
   type MouseEventHandler,
+  type RefObject,
   type ReactNode,
   type TableHTMLAttributes,
   type TdHTMLAttributes,
@@ -20,6 +21,7 @@ import {
 } from "react";
 import { ArrowLeft, ArrowRight, Check, ChevronDown, Inbox, X } from "lucide-react";
 import { cn } from "../../lib/cn";
+import { useDialogAnchor } from "../../hooks/useDialogAnchor";
 import { Link, type LinkProps } from "react-router-dom";
 
 type Tone = "live" | "signal" | "warn" | "alert" | "neutral";
@@ -122,7 +124,7 @@ type ControlButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "disable
   onPress?: MouseEventHandler<HTMLButtonElement> | (() => void);
 };
 
-export function ControlButton({
+export const ControlButton = forwardRef<HTMLButtonElement, ControlButtonProps>(function ControlButton({
   className,
   loading,
   children,
@@ -135,7 +137,7 @@ export function ControlButton({
   onPress,
   type = "button",
   ...props
-}: ControlButtonProps) {
+}, ref) {
   const iconOnly = isIconOnly || size === "icon";
   const handleClick: MouseEventHandler<HTMLButtonElement> | undefined = onClick || onPress
     ? (event) => {
@@ -145,6 +147,7 @@ export function ControlButton({
     : undefined;
   return (
     <button
+      ref={ref}
       {...props}
       type={type}
       data-variant={variant}
@@ -158,7 +161,7 @@ export function ControlButton({
       {children}
     </button>
   );
-}
+});
 
 export const ControlInput = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement> & FieldProps>(function ControlInput(
   { label, hint, invalid, className, disabled, id, ...props },
@@ -198,6 +201,7 @@ type ControlSelectProps = FieldProps & {
   disabled?: boolean;
   onSelectionChange?: (key: string | null) => void;
   "aria-label"?: string;
+  "aria-labelledby"?: string;
   id?: string;
   name?: string;
   required?: boolean;
@@ -213,6 +217,7 @@ export function ControlSelect({
   disabled,
   onSelectionChange,
   "aria-label": ariaLabel,
+  "aria-labelledby": ariaLabelledBy,
   name,
   required,
 }: ControlSelectProps) {
@@ -232,7 +237,7 @@ export function ControlSelect({
         <Select.Trigger
           className="workspace-select__trigger"
           aria-label={ariaLabel}
-          aria-labelledby={label ? `${generatedId}-label` : undefined}
+          aria-labelledby={ariaLabelledBy ?? (label ? `${generatedId}-label` : undefined)}
           aria-invalid={invalid || undefined}
         >
           <Select.Value>{selected?.label}</Select.Value>
@@ -496,7 +501,7 @@ export function DetailFact({ label, value, mono = false }: { label: ReactNode; v
   return <div className="workspace-detail-fact"><dt>{label}</dt><dd className={mono ? "is-mono" : undefined}>{value}</dd></div>;
 }
 
-export function InspectorDrawer({ open, onOpenChange, title, eyebrow, children, footer, width = "lg", dismissible = true }: {
+export function InspectorDrawer({ open, onOpenChange, title, eyebrow, children, footer, width = "lg", dismissible = true, restoreFocusTargetRef }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: ReactNode;
@@ -505,16 +510,19 @@ export function InspectorDrawer({ open, onOpenChange, title, eyebrow, children, 
   footer?: ReactNode;
   width?: "sm" | "md" | "lg";
   dismissible?: boolean;
+  restoreFocusTargetRef?: RefObject<HTMLElement | null>;
 }) {
   const context = typeof eyebrow === "string" ? null : eyebrow;
   const restoreFocusRef = useRef<HTMLElement | null>(null);
+  const anchorRef = useDialogAnchor();
   return (
     <Dialog.Root open={open} onOpenChange={(next) => { if (next || dismissible) onOpenChange(next); }}>
       <Dialog.Portal>
         <Dialog.Overlay className="workspace-drawer-overlay" />
         <Dialog.Content
+          ref={anchorRef}
           className={cn("workspace-drawer", `workspace-dialog--${width}`)}
-          data-placement="center"
+          data-placement="initial-center"
           aria-describedby={undefined}
           onEscapeKeyDown={(event) => { if (!dismissible) event.preventDefault(); }}
           onPointerDownOutside={(event) => { if (!dismissible) event.preventDefault(); }}
@@ -524,7 +532,7 @@ export function InspectorDrawer({ open, onOpenChange, title, eyebrow, children, 
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            const target = restoreFocusRef.current;
+            const target = restoreFocusTargetRef?.current ?? restoreFocusRef.current;
             restoreFocusRef.current = null;
             if (!target?.isConnected || target.hasAttribute("disabled")) return;
             requestAnimationFrame(() => target.focus({ preventScroll: true }));

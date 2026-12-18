@@ -427,9 +427,11 @@ func (a AssessmentLite) Current(now time.Time) AssessmentLite {
 
 // OutcomeLite is the projection of one node_checks row.
 type OutcomeLite struct {
-	Outcome    uint8
-	ValidUntil int64
-	ObservedAt int64
+	Outcome      uint8
+	CheckVersion int
+	EgressIP     string
+	ValidUntil   int64
+	ObservedAt   int64
 }
 
 // Check outcome codes.
@@ -479,21 +481,25 @@ type SnapshotSource interface {
 // only a cache: every entry can be rebuilt from intel.db on restart.
 type Snapshot struct {
 	// Installed before publication; reads the current atomic runtime settings.
-	Bands            func() quality.Bands
-	deletedNodes     map[string]bool
-	PrivacyIPDeleted func(string) bool // publication-only DB check; never used by routing
-	mu               sync.RWMutex
-	assessments      map[netip.Addr]AssessmentLite
-	checks           map[string]map[string]OutcomeLite
-	measurements     map[string]store.MeasurementStatus
+	Bands                  func() quality.Bands
+	deletedNodes           map[string]bool
+	PrivacyIPDeleted       func(string) bool // publication-only DB check; never used by routing
+	mu                     sync.RWMutex
+	assessments            map[netip.Addr]AssessmentLite
+	checks                 map[string]map[string]OutcomeLite
+	checkVersions          map[string]int
+	checkVersionGeneration uint64
+	checkVersionSource     snapshotCheckVersionSource
+	measurements           map[string]store.MeasurementStatus
 }
 
 // NewSnapshot returns an empty projection.
 func NewSnapshot() *Snapshot {
 	return &Snapshot{
-		assessments:  make(map[netip.Addr]AssessmentLite),
-		checks:       make(map[string]map[string]OutcomeLite),
-		measurements: make(map[string]store.MeasurementStatus),
+		assessments:   make(map[netip.Addr]AssessmentLite),
+		checks:        make(map[string]map[string]OutcomeLite),
+		checkVersions: make(map[string]int),
+		measurements:  make(map[string]store.MeasurementStatus),
 	}
 }
 
@@ -527,7 +533,7 @@ func (s *Snapshot) LoadFrom(ctx context.Context, src SnapshotSource) error {
 		if err != nil {
 			continue
 		}
-		nextAssessments[ip.Unmap()] = AssessmentLiteFromRow(row)
+		nextAssessments[ip.Unmap()] = AssessmentLiteFromRow(row, quality.DefaultBands())
 	}
 	nextChecks := make(map[string]map[string]OutcomeLite)
 	for _, row := range checks {
@@ -537,15 +543,20 @@ func (s *Snapshot) LoadFrom(ctx context.Context, src SnapshotSource) error {
 			nextChecks[row.NodeHash] = entry
 		}
 		entry[row.CheckID] = OutcomeLite{
-			Outcome:    OutcomeCode(row.Outcome),
-			ValidUntil: row.ValidUntilNs,
-			ObservedAt: row.ObservedAtNs,
+			Outcome:      OutcomeCode(row.Outcome),
+			CheckVersion: row.CheckVersion,
+			EgressIP:     row.EgressIP,
+			ValidUntil:   row.ValidUntilNs,
+			ObservedAt:   row.ObservedAtNs,
 		}
 	}
 
 	s.mu.Lock()
 	s.assessments = nextAssessments
 	s.checks = nextChecks
+	if s.checkVersions == nil {
+		s.checkVersions = make(map[string]int)
+	}
 	s.measurements = measurements
 	s.mu.Unlock()
 	return nil
@@ -571,7 +582,7 @@ func (s *Snapshot) SetAssessmentFromRow(row store.Assessment) {
 	if err != nil {
 		return
 	}
-	s.SetAssessment(ip, AssessmentLiteFromRow(row))
+	s.SetAssessment(ip, AssessmentLiteFromRow(row, quality.DefaultBands()))
 }
 
 // SetCheck updates one projected check result.
@@ -591,6 +602,181 @@ func (s *Snapshot) SetCheck(nodeHash, checkID string, lite OutcomeLite) {
 	}
 	entry[checkID] = lite
 	s.mu.Unlock()
+}
+
+// SetCheckVersions replaces the active rule versions used for unlock eligibility.
+func (s *Snapshot) SetCheckVersions(versions map[string]int) {
+	if s == nil {
+		return
+	}
+	copyVersions := make(map[string]int, len(versions))
+	for id, version := range versions {
+		if id != "" && version > 0 {
+			copyVersions[id] = version
+		}
+	}
+	s.mu.Lock()
+	s.checkVersions = copyVersions
+	s.checkVersionSource = nil
+	s.checkVersionGeneration++
+	s.mu.Unlock()
+}
+
+// CurrentCheckVersions returns the active rule versions.
+func (s *Snapshot) CurrentCheckVersions() map[string]int {
+	versions, _ := s.CurrentCheckVersionSnapshot()
+	return versions
+}
+
+// CurrentCheckVersionSnapshot captures the active enabled versions and their
+// publication generation. Production sources publish an immutable in-memory
+// snapshot; legacy test sources are observed and assigned a local generation.
+func (s *Snapshot) CurrentCheckVersionSnapshot() (map[string]int, uint64) {
+	if s == nil {
+		return nil, 0
+	}
+	s.mu.RLock()
+	source := s.checkVersionSource
+	versions := cloneSnapshotCheckVersions(s.checkVersions)
+	generation := s.checkVersionGeneration
+	s.mu.RUnlock()
+	if stateSource, ok := source.(snapshotCheckVersionStateSource); ok {
+		current, currentGeneration := stateSource.CheckVersionSnapshot()
+		return cloneSnapshotCheckVersions(current), currentGeneration
+	}
+	if source != nil {
+		return s.observeLegacyCheckVersions(source.CheckVersionsSnapshot())
+	}
+	return versions, generation
+}
+
+type snapshotCheckVersionSource interface{ CheckVersionsSnapshot() map[string]int }
+type snapshotCheckVersionStateSource interface {
+	CheckVersionSnapshot() (map[string]int, uint64)
+}
+
+func cloneSnapshotCheckVersions(versions map[string]int) map[string]int {
+	copyVersions := make(map[string]int, len(versions))
+	for id, version := range versions {
+		copyVersions[id] = version
+	}
+	return copyVersions
+}
+
+func (s *Snapshot) observeLegacyCheckVersions(versions map[string]int) (map[string]int, uint64) {
+	copyVersions := cloneSnapshotCheckVersions(versions)
+	s.mu.Lock()
+	if !sameCheckVersions(s.checkVersions, copyVersions) {
+		s.checkVersions = copyVersions
+		s.checkVersionGeneration++
+	}
+	current := cloneSnapshotCheckVersions(s.checkVersions)
+	generation := s.checkVersionGeneration
+	s.mu.Unlock()
+	return current, generation
+}
+
+func sameCheckVersions(left, right map[string]int) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for id, version := range left {
+		if right[id] != version {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Snapshot) SetCheckEngine(engine snapshotCheckVersionSource) {
+	if s == nil {
+		return
+	}
+	if engine == nil {
+		s.SetCheckVersions(nil)
+		return
+	}
+	var versions map[string]int
+	var generation uint64
+	if stateSource, ok := engine.(snapshotCheckVersionStateSource); ok {
+		versions, generation = stateSource.CheckVersionSnapshot()
+	} else {
+		versions = engine.CheckVersionsSnapshot()
+	}
+	copyVersions := make(map[string]int, len(versions))
+	for id, version := range versions {
+		if id != "" && version > 0 {
+			copyVersions[id] = version
+		}
+	}
+	s.mu.Lock()
+	s.checkVersions = copyVersions
+	if generation > 0 {
+		s.checkVersionGeneration = generation
+	} else {
+		s.checkVersionGeneration++
+	}
+	s.checkVersionSource = engine
+	s.mu.Unlock()
+}
+
+// CheckRuleVersionGenerationCurrent reports whether the runtime's published
+// rule generation still equals the generation captured by an admission pass.
+func (s *Snapshot) CheckRuleVersionGenerationCurrent(generation uint64) bool {
+	if s == nil || generation == 0 {
+		return false
+	}
+	_, current := s.CurrentCheckVersionSnapshot()
+	return current == generation
+}
+
+// CheckRuleVersionsCurrent reports whether the caller's active rule snapshot still matches the projection.
+func (s *Snapshot) CheckRuleVersionsCurrent(versions map[string]int) bool {
+	if s == nil {
+		return false
+	}
+	current := s.CurrentCheckVersions()
+	if len(versions) != len(current) {
+		return false
+	}
+	for id, version := range versions {
+		if current[id] != version {
+			return false
+		}
+	}
+	return true
+}
+
+// CurrentNodeChecks returns only available results valid for the node's current
+// egress and check-rule versions. Stored diagnostics remain unchanged.
+func (s *Snapshot) CurrentNodeChecks(nodeHash string, currentEgress netip.Addr, versions map[string]int, now time.Time) map[string]OutcomeLite {
+	if !s.CheckRuleVersionsCurrent(versions) {
+		return nil
+	}
+	all := s.NodeCheckOutcomes(nodeHash)
+	if len(all) == 0 || !currentEgress.IsValid() {
+		return nil
+	}
+	currentEgress = currentEgress.Unmap()
+	out := make(map[string]OutcomeLite)
+	for id, check := range all {
+		if check.Outcome != OutcomeAvailable || !check.Valid(now.UnixNano()) {
+			continue
+		}
+		version, ok := versions[id]
+		if !ok || version <= 0 || check.CheckVersion != version {
+			continue
+		}
+		testedEgress, err := netip.ParseAddr(check.EgressIP)
+		if err != nil || testedEgress.Unmap() != currentEgress {
+			continue
+		}
+		out[id] = check
+	}
+	if !s.CheckRuleVersionsCurrent(versions) {
+		return nil
+	}
+	return out
 }
 
 // DeleteNodeChecks drops every projected check of one node.

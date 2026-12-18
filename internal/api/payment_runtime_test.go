@@ -14,7 +14,7 @@ func TestRuntimePaymentHTTPConfigurationAndCurrencyBoundary(t *testing.T) {
 	admin.mustLogin(tenantE2EAdminUser, tenantE2EAdminPassword)
 	rec := admin.do(http.MethodPatch, "/api/v1/system/config", map[string]any{
 		"ldc_enabled": true, "ldc_pid": "merchant", "ldc_key": "private-merchant-key", "ldc_rate": 0.5,
-		"tron_deposit_enabled": true, "tron_address": e2eUSDTAddress, "tron_trx_enabled": true, "tron_trx_ratio": 0.125, "tron_api_key": "private-grid-key",
+		"tron_deposit_enabled": true, "tron_address": e2eUSDTAddress, "tron_trx_enabled": true, "tron_trx_rate_source": "fixed", "tron_trx_ratio": 0.125, "tron_api_key": "private-grid-key",
 	})
 	tenantAssertStatus(t, rec, http.StatusOK)
 	if strings.Contains(rec.Body.String(), "private-") {

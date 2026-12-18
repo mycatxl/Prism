@@ -82,7 +82,10 @@ type Plan struct {
 	// PriceMicro is what the plan costs per period in micro-units of USDT.
 	// Zero means the plan is not for sale: it can only be granted by an
 	// operator, never bought self-service.
-	PriceMicro  int64  `json:"price_micro"`
+	PriceMicro int64 `json:"price_micro"`
+	// IsHidden excludes the template from self-service sales without changing
+	// its price, existing subscriptions, or their renewal rights.
+	IsHidden    bool   `json:"is_hidden"`
 	Status      string `json:"status"`
 	CreatedAtNs int64  `json:"created_at_ns"`
 	UpdatedAtNs int64  `json:"updated_at_ns"`
@@ -283,20 +286,22 @@ type DepositTarget struct {
 // DepositIntent reserves an amount within a payment window. The amount matches
 // an order, not a payer identity; HoldUntilNs also allows confirmation delay.
 type DepositIntent struct {
-	Currency    string  `json:"currency"`
-	Address     string  `json:"address"`
-	Contract    string  `json:"contract"`
-	Rate        float64 `json:"rate"`
-	CreditMicro int64   `json:"credit_micro"`
-	ID          string  `json:"id"`
-	UserID      string  `json:"user_id"`
-	AmountMicro int64   `json:"amount_micro"`
-	Status      string  `json:"status"`
-	TxID        string  `json:"tx_id"`
-	CreatedAtNs int64   `json:"created_at_ns"`
-	ExpiresAtNs int64   `json:"expires_at_ns"`
-	HoldUntilNs int64   `json:"hold_until_ns"`
-	PaidAtNs    int64   `json:"paid_at_ns"`
+	Currency         string  `json:"currency"`
+	Address          string  `json:"address"`
+	Contract         string  `json:"contract"`
+	Rate             float64 `json:"rate"`
+	RateObservedAtNs int64   `json:"rate_observed_at_ns"`
+	RateValidUntilNs int64   `json:"rate_valid_until_ns"`
+	CreditMicro      int64   `json:"credit_micro"`
+	ID               string  `json:"id"`
+	UserID           string  `json:"user_id"`
+	AmountMicro      int64   `json:"amount_micro"`
+	Status           string  `json:"status"`
+	TxID             string  `json:"tx_id"`
+	CreatedAtNs      int64   `json:"created_at_ns"`
+	ExpiresAtNs      int64   `json:"expires_at_ns"`
+	HoldUntilNs      int64   `json:"hold_until_ns"`
+	PaidAtNs         int64   `json:"paid_at_ns"`
 }
 
 // Linux.do Credit checkout statuses. A pending row is waiting for a signed

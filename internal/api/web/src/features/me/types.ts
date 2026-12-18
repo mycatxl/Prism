@@ -148,6 +148,9 @@ export interface SessionsResponse {
 export interface DepositInfo {
   trx_enabled: boolean;
   trx_ratio: number;
+  trx_rate_source: "market" | "fixed";
+  trx_rate_observed_at_ns: number;
+  trx_rate_valid_until_ns: number;
   enabled: boolean;
   address: string;
   contract: string;
@@ -160,6 +163,8 @@ export interface DepositIntent {
   currency: "usdt" | "trx";
   credit_micro: number;
   rate: number;
+  rate_observed_at_ns: number;
+  rate_valid_until_ns: number;
   contract: string;
   id: string;
   amount_micro: number;

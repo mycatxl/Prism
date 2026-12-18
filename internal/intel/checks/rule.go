@@ -93,17 +93,21 @@ type Step struct {
 
 // When is one outcome condition. Every present field must match (AND).
 type When struct {
-	Step           string            `yaml:"step"`
-	StatusIn       []int             `yaml:"status_in"`
-	StatusNotIn    []int             `yaml:"status_not_in"`
-	HeaderContains map[string]string `yaml:"header_contains"`
-	HeaderRegex    map[string]string `yaml:"header_regex"`
-	BodyContains   string            `yaml:"body_contains"`
-	BodyNotContain string            `yaml:"body_not_contains"`
-	BodyRegex      string            `yaml:"body_regex"`
-	RedirectHost   string            `yaml:"redirect_host"`
-	Connected      *bool             `yaml:"connected"`
-	Error          string            `yaml:"error"`
+	Step            string            `yaml:"step"`
+	AllSteps        []string          `yaml:"all_steps"`
+	StatusIn        []int             `yaml:"status_in"`
+	StatusNotIn     []int             `yaml:"status_not_in"`
+	HeaderContains  map[string]string `yaml:"header_contains"`
+	HeaderRegex     map[string]string `yaml:"header_regex"`
+	BodyContains    string            `yaml:"body_contains"`
+	BodyContainsAll []string          `yaml:"body_contains_all"`
+	BodyNotContain  string            `yaml:"body_not_contains"`
+	BodyRegex       string            `yaml:"body_regex"`
+	StepBodyRegex   map[string]string `yaml:"step_body_regex"`
+	FinalURLRegex   map[string]string `yaml:"final_url_regex"`
+	RedirectHost    string            `yaml:"redirect_host"`
+	Connected       *bool             `yaml:"connected"`
+	Error           string            `yaml:"error"`
 }
 
 // OutcomeCase is one ordered outcome rule.
@@ -111,8 +115,10 @@ type OutcomeCase struct {
 	When    When   `yaml:"when"`
 	Outcome string `yaml:"outcome"`
 
-	headerRegex []*regexp.Regexp
-	bodyRegex   *regexp.Regexp
+	headerRegex   []*regexp.Regexp
+	bodyRegex     *regexp.Regexp
+	stepBodyRegex map[string]*regexp.Regexp
+	finalURLRegex map[string]*regexp.Regexp
 }
 
 // RegionSpec extracts the region a check inferred from one step. The region is
@@ -255,6 +261,19 @@ func (r *Rule) Validate() error {
 		if outcome.When.Step != "" && !stepIDs[outcome.When.Step] {
 			return fmt.Errorf("outcome references unknown step %q", outcome.When.Step)
 		}
+		for _, id := range outcome.When.AllSteps {
+			if !stepIDs[id] {
+				return fmt.Errorf("outcome references unknown step %q", id)
+			}
+		}
+		if outcome.When.Step != "" && len(outcome.When.AllSteps) > 0 {
+			return errors.New("outcome cannot combine step and all_steps")
+		}
+		for _, needle := range outcome.When.BodyContainsAll {
+			if strings.TrimSpace(needle) == "" || strings.Contains(needle, "\x00") {
+				return fmt.Errorf("body_contains_all entries must be non-empty and contain no NUL")
+			}
+		}
 		if outcome.When.Error != "" {
 			switch outcome.When.Error {
 			case "timeout", "refused", "tls", "any":
@@ -276,6 +295,35 @@ func (r *Rule) Validate() error {
 				return fmt.Errorf("body_regex: %w", err)
 			}
 			outcome.bodyRegex = compiled
+		}
+		if len(outcome.When.StepBodyRegex) > 0 {
+			outcome.stepBodyRegex = make(map[string]*regexp.Regexp, len(outcome.When.StepBodyRegex))
+			for stepID, pattern := range outcome.When.StepBodyRegex {
+				if !stepIDs[stepID] {
+					return fmt.Errorf("step_body_regex references unknown step %q", stepID)
+				}
+				compiled, err := regexp.Compile(pattern)
+				if err != nil {
+					return fmt.Errorf("step_body_regex for step %s: %w", stepID, err)
+				}
+				outcome.stepBodyRegex[stepID] = compiled
+			}
+		}
+		if len(outcome.When.FinalURLRegex) > 0 {
+			outcome.finalURLRegex = make(map[string]*regexp.Regexp, len(outcome.When.FinalURLRegex))
+			for stepID, pattern := range outcome.When.FinalURLRegex {
+				if !stepIDs[stepID] {
+					return fmt.Errorf("final_url_regex references unknown step %q", stepID)
+				}
+				if strings.TrimSpace(pattern) == "" {
+					return fmt.Errorf("final_url_regex for step %q must not be empty", stepID)
+				}
+				compiled, err := regexp.Compile(pattern)
+				if err != nil {
+					return fmt.Errorf("final_url_regex for step %s: %w", stepID, err)
+				}
+				outcome.finalURLRegex[stepID] = compiled
+			}
 		}
 	}
 	if r.Default == "" {

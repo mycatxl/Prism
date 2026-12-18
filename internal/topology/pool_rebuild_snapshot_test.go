@@ -26,6 +26,10 @@ func (fakeSnapshot) CheckOutcome(string, string) (intel.OutcomeLite, bool) {
 	return intel.OutcomeLite{}, false
 }
 
+func (fakeSnapshot) CurrentCheckVersions() map[string]int {
+	return map[string]int{}
+}
+
 // TestRebuildPlatform_InstallsTheProjectionBeforeEvaluating pins the ordering the
 // node-selection criteria depend on: ip_type and purity_band read the intel
 // projection and fail closed without it, so a rebuild that ran before the
@@ -200,6 +204,10 @@ func (m *mutableSnapshot) Assessment(ip netip.Addr) (intel.AssessmentLite, bool)
 
 func (m *mutableSnapshot) CheckOutcome(string, string) (intel.OutcomeLite, bool) {
 	return intel.OutcomeLite{}, false
+}
+
+func (m *mutableSnapshot) CurrentCheckVersions() map[string]int {
+	return map[string]int{}
 }
 
 func (m *mutableSnapshot) fill() { m.assessments = residentialCleanSnapshot().assessments }

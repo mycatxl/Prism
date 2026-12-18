@@ -15,10 +15,10 @@ import { useI18n } from "../../../i18n";
 import { formatApiErrorMessage } from "../../../lib/error-message";
 import { opsPaths } from "../../../lib/paths";
 import { getQualityStatus, inspectNode, qualityPollingInterval } from "../quality/api";
-import { getRegionName } from "../regions";
 import { getNode, probeEgress, probeLatency } from "../api";
 import { listPlatforms } from "../../platforms/api";
 import { NodeEventsPanel } from "./NodeEventsPanel";
+import { NodeAccessPanel } from "./NodeAccessPanel";
 import { NodeAttributesPanel } from "./NodeAttributesPanel";
 import { NodeLeasesPanel } from "./NodeLeasesPanel";
 import { NodeOverviewPanel } from "./NodeOverviewPanel";
@@ -59,7 +59,6 @@ export function NodeDetailPage() {
 
   const detail = detailQuery.data;
   const state = detail ? nodeStatus(detail) : undefined;
-  const regionName = detail?.region ? getRegionName(detail.region.toUpperCase()) : undefined;
 
   // The intel report is an addition to the record, not its basis: when it
   // fails, the page keeps the record's own events and says so.
@@ -140,21 +139,7 @@ export function NodeDetailPage() {
       title={detail ? nodeName(detail) : hash.slice(0, 12)}
       description={<code className="readout text-xs text-ink-faint">{hash || "--"}</code>}
       navigation={<BackLink fallback={opsPaths.nodes}>{t("返回列表")}</BackLink>}
-      meta={
-        detail && state ? (
-          <>
-            <QueryBadge label={t(state.label)} tone={state.tone === "outline" || state.tone === "accent" ? "neutral" : state.tone} />
-            <span className="workspace-page-meta">
-              <span className="micro">{t("地区")}</span>
-              <span className="readout text-xs text-ink-soft">{regionName ?? "--"}</span>
-            </span>
-            <span className="workspace-page-meta">
-              <span className="micro">{t("出口 IP")}</span>
-              <span className="readout text-xs text-ink-soft">{detail.egress_ip || "--"}</span>
-            </span>
-          </>
-        ) : undefined
-      }
+      meta={detail && state ? <QueryBadge label={t(state.label)} tone={state.tone === "outline" || state.tone === "accent" ? "neutral" : state.tone} /> : undefined}
       actions={
         <>
           <ControlButton
@@ -233,12 +218,16 @@ export function NodeDetailPage() {
               />
             </div>
             <div className="flex min-w-0 flex-col gap-4">
+              <NodeAccessPanel
+                intel={intelQuery.data}
+                errorMessage={intelQuery.isError ? formatApiErrorMessage(intelQuery.error, t) : ""}
+                isLoading={intelQuery.isLoading}
+                isFetching={intelQuery.isFetching}
+                onRetry={() => void intelQuery.refetch()}
+              />
               <NodeEventsPanel
                 node={detail}
                 intel={intelQuery.data}
-                intelUnavailable={intelQuery.isError}
-                isFetchingIntel={intelQuery.isFetching}
-                onRetryIntel={() => void intelQuery.refetch()}
               />
               <NodeAttributesPanel
                 node={detail}

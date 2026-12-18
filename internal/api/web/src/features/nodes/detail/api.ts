@@ -20,7 +20,7 @@ export type IntelEgressHistoryEntry = {
   observed_at_ns: number;
 };
 
-/** One row of node_checks: an unlock/availability result seen through the node. */
+/** One fresh available unlock result returned by the node-detail API. */
 export type IntelNodeCheck = {
   node_hash: string;
   check_id: string;
@@ -66,7 +66,7 @@ function numberOr(raw: unknown): number {
   return typeof raw === "number" && Number.isFinite(raw) ? raw : 0;
 }
 
-function normalizeIntelDetail(raw: Record<string, unknown>): IntelNodeDetail {
+export function normalizeIntelDetail(raw: Record<string, unknown>): IntelNodeDetail {
   const egress = (raw.egress ?? {}) as Record<string, unknown>;
   const history = Array.isArray(raw.history) ? raw.history : [];
   const checks = Array.isArray(raw.checks) ? raw.checks : [];
@@ -92,7 +92,10 @@ function normalizeIntelDetail(raw: Record<string, unknown>): IntelNodeDetail {
         observed_at_ns: numberOr(row.observed_at_ns),
       };
     }),
-    checks: checks.map((entry) => {
+    checks: checks.filter((entry) => {
+      const row = (entry ?? {}) as Record<string, unknown>;
+      return row.outcome === "available" && numberOr(row.valid_until_ns) > Date.now() * 1_000_000;
+    }).map((entry) => {
       const row = (entry ?? {}) as Record<string, unknown>;
       return {
         node_hash: stringOr(row.node_hash),

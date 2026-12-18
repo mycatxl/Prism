@@ -50,7 +50,7 @@ func writeServiceError(w http.ResponseWriter, err error) {
 	if errors.As(err, &svcErr) {
 		var status int
 		switch svcErr.Code {
-		case "EVIDENCE_READ_FAILED", "EGRESS_READ_FAILED":
+		case "EVIDENCE_READ_FAILED", "EGRESS_READ_FAILED", "UNAVAILABLE":
 			status = http.StatusServiceUnavailable
 		case "INVALID_ARGUMENT":
 			status = http.StatusBadRequest

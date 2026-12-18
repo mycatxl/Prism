@@ -57,6 +57,10 @@ func TestStateRepo_RedeemCodeCreditsAndConsumes(t *testing.T) {
 	if balance, _ := repo.GetBalance("u-1"); balance != 12_500_000 {
 		t.Fatalf("balance: got %d", balance)
 	}
+	ledger, err := repo.ListBalanceLedger("u-1", 0)
+	if err != nil || len(ledger) != 1 || ledger[0] != entry {
+		t.Fatalf("ledger: got %+v, %v", ledger, err)
+	}
 	if used, err := repo.CountRedeemCodeUses(hash); err != nil || used != 1 {
 		t.Fatalf("used_count: got %d, %v", used, err)
 	}

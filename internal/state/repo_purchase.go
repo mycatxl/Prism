@@ -2,12 +2,17 @@ package state
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"prism/internal/model"
 )
+
+// ErrPlanQuoteChanged identifies a purchase whose quoted terms are stale.
+var ErrPlanQuoteChanged = errors.New("plan quote changed")
 
 // Buying and renewing a subscription with balance.
 //
@@ -27,8 +32,8 @@ import (
 // PurchaseResult is what a purchase settled to.
 type PurchaseResult struct {
 	Entry model.BalanceEntry
-	// Subscription is the row that is in force afterwards. On a replay it is
-	// the row the first call created, read back rather than rebuilt.
+	// Subscription is the row currently in force. On a replay it may differ from
+	// the row created by the original request.
 	Subscription model.UserSubscription
 	// Replayed reports that request_id had already been settled, so nothing
 	// was charged this time.
@@ -63,6 +68,14 @@ func (r *StateRepo) PurchasePlanWithBalance(sub model.UserSubscription, entry mo
 			return PurchaseResult{}, err
 		}
 		if settled != nil {
+			if settled.Reason != model.BalanceReasonPurchase || settled.RefID != sub.PlanID {
+				// A request ID for another owned payment is not permission to
+				// learn whether a hidden template exists.
+				if _, err := activePlanTx(tx, sub.PlanID, true); err != nil {
+					return PurchaseResult{}, err
+				}
+				return PurchaseResult{}, fmt.Errorf("%w: request_id belongs to a different payment", ErrConflict)
+			}
 			current, err := activeSubscriptionTx(tx, entry.UserID)
 			if err != nil {
 				return PurchaseResult{}, err
@@ -71,11 +84,22 @@ func (r *StateRepo) PurchasePlanWithBalance(sub model.UserSubscription, entry mo
 		}
 	}
 
-	entry, err = chargeInTx(tx, entry)
+	plan, err := activePlanTx(tx, sub.PlanID, true)
 	if err != nil {
 		return PurchaseResult{}, err
 	}
-	if err := activePlanTx(tx, sub.PlanID); err != nil {
+	if entry.DeltaMicro != -plan.PriceMicro {
+		return PurchaseResult{}, fmt.Errorf("%w: %w", ErrConflict, ErrPlanQuoteChanged)
+	}
+	var quoted model.Plan
+	if err := json.Unmarshal([]byte(sub.PlanSnapshotJSON), &quoted); err != nil {
+		return PurchaseResult{}, fmt.Errorf("read purchase quote: %w", err)
+	}
+	if !reflect.DeepEqual(quoted, *plan) {
+		return PurchaseResult{}, fmt.Errorf("%w: %w", ErrConflict, ErrPlanQuoteChanged)
+	}
+	entry, err = applyBalanceDeltaTx(tx, entry)
+	if err != nil {
 		return PurchaseResult{}, err
 	}
 	if _, err := tx.Exec(`
@@ -173,6 +197,9 @@ func (r *StateRepo) renewSubscriptionWithBalance(sub model.UserSubscription, exp
 			return PurchaseResult{}, err
 		}
 		if settled != nil {
+			if settled.Reason != model.BalanceReasonRenew || settled.RefID != sub.ID {
+				return PurchaseResult{}, fmt.Errorf("%w: request_id belongs to a different payment", ErrConflict)
+			}
 			current, err := activeSubscriptionTx(tx, entry.UserID)
 			if err != nil {
 				return PurchaseResult{}, err
@@ -181,11 +208,11 @@ func (r *StateRepo) renewSubscriptionWithBalance(sub model.UserSubscription, exp
 		}
 	}
 
-	entry, err = chargeInTx(tx, entry)
+	entry, err = applyBalanceDeltaTx(tx, entry)
 	if err != nil {
 		return PurchaseResult{}, err
 	}
-	if err := activePlanTx(tx, sub.PlanID); err != nil {
+	if _, err := activePlanTx(tx, sub.PlanID, false); err != nil {
 		return PurchaseResult{}, err
 	}
 
@@ -254,23 +281,35 @@ func (r *StateRepo) SetSubscriptionAutoRenew(id string, autoRenew bool) error {
 }
 
 // activePlanTx rejects a settlement after an operator has disabled or deleted
-// the plan. The service's initial plan read is necessarily outside the balance
-// transaction; this re-check closes that TOCTOU window.
-func activePlanTx(tx *sql.Tx, planID string) error {
+// the plan, or hidden it before a new purchase. Existing subscriptions may
+// still renew hidden plans. This re-check closes the service-read race.
+func activePlanTx(tx *sql.Tx, planID string, requirePublic bool) (*model.Plan, error) {
 	if planID == "" {
-		return nil
-	}
-	var status string
-	if err := tx.QueryRow("SELECT status FROM plans WHERE id = ?", planID).Scan(&status); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("%w: the plan is no longer available", ErrConflict)
+		if requirePublic {
+			return nil, ErrNotFound
 		}
-		return fmt.Errorf("read plan status: %w", err)
+		return nil, nil
 	}
-	if status != "active" {
-		return fmt.Errorf("%w: the plan is disabled", ErrConflict)
+	plan, err := scanPlan(tx.QueryRow("SELECT "+planColumns+" FROM plans WHERE id = ?", planID))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			if requirePublic {
+				return nil, ErrNotFound
+			}
+			return nil, fmt.Errorf("%w: the plan is no longer available", ErrConflict)
+		}
+		return nil, fmt.Errorf("read plan status: %w", err)
 	}
-	return nil
+	if requirePublic && plan.IsHidden {
+		return nil, fmt.Errorf("%w: plan not found", ErrNotFound)
+	}
+	if plan.Status != "active" {
+		return nil, fmt.Errorf("%w: the plan is disabled", ErrConflict)
+	}
+	if requirePublic && plan.PriceMicro <= 0 {
+		return nil, fmt.Errorf("%w: %w", ErrConflict, ErrPlanQuoteChanged)
+	}
+	return &plan, nil
 }
 
 // ListRenewableSubscriptions returns the subscriptions a sweep should look at:
@@ -296,47 +335,6 @@ func (r *StateRepo) ListRenewableSubscriptions(nowNs, withinNs int64) ([]model.U
 		result = append(result, sub)
 	}
 	return result, rows.Err()
-}
-
-// chargeInTx applies one negative balance movement inside an open transaction.
-//
-// It is the body of ApplyBalanceDelta with the transaction handed in, and it
-// repeats the write rather than calling it for the reason stated at the top of
-// this file: the point is that the charge and whatever it bought commit
-// together.
-func chargeInTx(tx *sql.Tx, entry model.BalanceEntry) (model.BalanceEntry, error) {
-	current, err := balanceForUpdate(tx, entry.UserID)
-	if err != nil {
-		return model.BalanceEntry{}, err
-	}
-	after, err := checkedBalanceAfter(current, entry.DeltaMicro)
-	if err != nil {
-		return model.BalanceEntry{}, err
-	}
-	if _, err := tx.Exec(`
-		INSERT INTO user_balance (user_id, balance_micro, updated_at_ns)
-		VALUES (?, ?, ?)
-		ON CONFLICT(user_id) DO UPDATE SET
-			balance_micro = excluded.balance_micro,
-			updated_at_ns = excluded.updated_at_ns
-	`, entry.UserID, after, entry.CreatedAtNs); err != nil {
-		return model.BalanceEntry{}, fmt.Errorf("write balance: %w", err)
-	}
-
-	entry.BalanceAfterMicro = after
-	if _, err := tx.Exec(`
-		INSERT INTO balance_ledger (id, user_id, delta_micro, balance_after_micro,
-		                            reason, ref_id, request_id, note, actor, created_at_ns)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, entry.ID, entry.UserID, entry.DeltaMicro, entry.BalanceAfterMicro,
-		entry.Reason, entry.RefID, entry.RequestID, entry.Note, entry.Actor,
-		entry.CreatedAtNs); err != nil {
-		if isSQLiteUniqueConstraint(err) {
-			return model.BalanceEntry{}, fmt.Errorf("%w: that balance change was already applied", ErrConflict)
-		}
-		return model.BalanceEntry{}, fmt.Errorf("write ledger: %w", err)
-	}
-	return entry, nil
 }
 
 // ledgerEntryByRequest reads the movement a request_id settled, inside a

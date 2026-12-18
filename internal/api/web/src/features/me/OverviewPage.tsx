@@ -272,6 +272,7 @@ function RenewDrawer({ subscription, onClose, onCommitted }: { subscription: Sub
   return (
     <InspectorDrawer
       open
+      dismissible={!renewMutation.isPending}
       onOpenChange={(open) => { if (!open) { renewMutation.reset(); onClose(); } }}
       title={result ? t("续费完成") : t("确认续费")}
       eyebrow={result ? t("Renewal result") : t("Renewal confirmation")}

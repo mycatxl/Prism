@@ -1,19 +1,17 @@
 import { NodeEvidenceFacts } from "./NodeEvidenceFacts";
 import { NodePrivacyFacts } from "./NodePrivacyFacts";
-import { Badge } from "../../../components/ui/Badge";
 import { WorkspaceCard } from "../../../components/control-plane";
 import { ErrorState } from "../../../components/ui/QueryState";
 import { Stat, StatStrip } from "../../../components/ui/StatStrip";
 import { useI18n } from "../../../i18n";
-import { cn } from "../../../lib/cn";
 import { formatDateTime, formatRelativeTime } from "../../../lib/time";
 import { purityBands } from "../quality/presentation";
 import { getRegionName } from "../regions";
 import type { NodeSummary } from "../types";
-import { nodeStatus, protocolLabel } from "./nodeMeta";
+import { protocolLabel } from "./nodeMeta";
 
 /**
- * The operational summary of one node: its state, its egress, its last probe
+ * The operational summary of one node: its state, its last probe
  * activity and its purity score, in one band of figures. Identity facts (hash,
  * ASN, flags, subscription sources…) live in the attributes panel; this panel
  * answers "is the node working and when was it last checked".
@@ -27,40 +25,20 @@ export function NodeOverviewPanel({
   purityScore: number | null;
 }) {
   const { t } = useI18n();
-  const state = nodeStatus(node);
   const band = purityScore === null ? undefined : purityBands.find((entry) => entry.id === node.intel?.purity_band);
   const regionName = node.region ? getRegionName(node.region.toUpperCase()) : undefined;
 
   return (
     <WorkspaceCard
       title={t("节点概要")}
-      meta={
-        <Badge tone={state.tone} dot>
-          {t(state.label)}
-        </Badge>
-      }
     >
       <div className="space-y-3">
         <StatStrip className="sm:grid-cols-2 lg:grid-cols-4">
-          <Stat
-            label={t("状态")}
-            value={
-              <span className="flex items-center gap-2">
-                <span
-                  aria-hidden
-                  className={cn("workspace-status-dot", state.tone !== "neutral" && `workspace-status-dot--${state.tone}`)}
-                />
-                <span className="workspace-status-text">{t(state.label)}</span>
-              </span>
-            }
-          />
           <Stat
             label={t("参考延迟")}
             value={node.reference_latency_ms == null ? "--" : `${Math.round(node.reference_latency_ms)} ms`}
           />
           <Stat label={t("连续失败")} value={node.failure_count} />
-          <Stat label={t("出口 IP")} value={node.egress_ip || "--"} hint={node.egress_ip ? undefined : t("未获取到出口 IP")} />
-
           <Stat label={t("国家 / 地区")} value={regionName ?? "--"} hint={node.region ? node.region.toUpperCase() : undefined} />
           <Stat label={t("连接协议")} value={protocolLabel(node.protocol) || "--"} />
           <Stat

@@ -347,6 +347,69 @@ func TestStateRepo_DeletePlan(t *testing.T) {
 
 // --- user subscriptions ---
 
+func TestStateRepo_UserSubscriptionWritersNormalizeDefaults(t *testing.T) {
+	assertDefaults := func(t *testing.T, repo *StateRepo, id string) {
+		t.Helper()
+		got, err := repo.GetUserSubscription(id)
+		if err != nil {
+			t.Fatalf("GetUserSubscription(%q): %v", id, err)
+		}
+		if got.PlanSnapshotJSON != "{}" || got.Status != model.SubscriptionStatusActive {
+			t.Fatalf("subscription defaults: snapshot=%q status=%q", got.PlanSnapshotJSON, got.Status)
+		}
+	}
+
+	t.Run("upsert", func(t *testing.T) {
+		repo := newTestStateRepo(t)
+		mustInsertUser(t, repo, "u-upsert-defaults", "upsert-defaults")
+		if err := repo.UpsertUserSubscription(model.UserSubscription{
+			ID: "s-upsert-defaults", UserID: "u-upsert-defaults", PlanSnapshotJSON: " \t\n",
+		}); err != nil {
+			t.Fatalf("UpsertUserSubscription: %v", err)
+		}
+		assertDefaults(t, repo, "s-upsert-defaults")
+	})
+
+	t.Run("replacement", func(t *testing.T) {
+		repo := newTestStateRepo(t)
+		mustInsertUser(t, repo, "u-replace-defaults", "replace-defaults")
+		if err := repo.UpsertUserSubscription(model.UserSubscription{
+			ID: "s-current-defaults", UserID: "u-replace-defaults", Status: model.SubscriptionStatusActive,
+		}); err != nil {
+			t.Fatalf("insert current subscription: %v", err)
+		}
+		if err := repo.ReplaceActiveUserSubscription(model.UserSubscription{
+			ID: "s-replacement-defaults", UserID: "u-replace-defaults", PlanSnapshotJSON: " \t\n",
+		}); err != nil {
+			t.Fatalf("ReplaceActiveUserSubscription: %v", err)
+		}
+		assertDefaults(t, repo, "s-replacement-defaults")
+	})
+
+	t.Run("terms update", func(t *testing.T) {
+		repo := newTestStateRepo(t)
+		mustInsertUser(t, repo, "u-terms-defaults", "terms-defaults")
+		original := model.UserSubscription{
+			ID: "s-terms-defaults", UserID: "u-terms-defaults", PlanSnapshotJSON: `{"old":true}`,
+			Status: model.SubscriptionStatusSuspended,
+		}
+		if err := repo.UpsertUserSubscription(original); err != nil {
+			t.Fatalf("insert original subscription: %v", err)
+		}
+		expected, err := repo.GetUserSubscription(original.ID)
+		if err != nil {
+			t.Fatalf("GetUserSubscription: %v", err)
+		}
+		updated := *expected
+		updated.PlanSnapshotJSON = " \t\n"
+		updated.Status = ""
+		if err := repo.UpdateUserSubscriptionTerms(updated, *expected); err != nil {
+			t.Fatalf("UpdateUserSubscriptionTerms: %v", err)
+		}
+		assertDefaults(t, repo, original.ID)
+	})
+}
+
 func TestStateRepo_UserSubscriptionRoundTrip(t *testing.T) {
 	repo := newTestStateRepo(t)
 	mustInsertUser(t, repo, "u-1", "alice")

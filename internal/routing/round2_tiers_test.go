@@ -19,6 +19,7 @@ func (s tierAuditSnapshot) Assessment(ip netip.Addr) (intel.AssessmentLite, bool
 func (s tierAuditSnapshot) CheckOutcome(string, string) (intel.OutcomeLite, bool) {
 	return intel.OutcomeLite{}, false
 }
+func (s tierAuditSnapshot) CurrentCheckVersions() map[string]int { return map[string]int{} }
 
 func TestPlanIPTiersConstrainRandomStickyAndReplacementRoutes(t *testing.T) {
 	for _, scenario := range []string{"random", "sticky", "same_ip_replacement", "no_permitted_node"} {

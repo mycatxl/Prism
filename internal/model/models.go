@@ -59,8 +59,9 @@ type QualityPolicy struct {
 	// RequireNative rejects nodes whose egress is not native to the observed region.
 	RequireNative bool `json:"require_native,omitempty"`
 
-	// RequiredChecks maps a check_id to the required outcome,
-	// for example {"chatgpt":"available"}.
+	// RequiredChecks maps a check_id to its required outcome. The zero-value
+	// outcome means available so selecting a service is a positive capability
+	// requirement by default.
 	RequiredChecks map[string]string `json:"required_checks,omitempty"`
 
 	// MaxAssessmentAge is the maximum age of the newest evidence, as a Go

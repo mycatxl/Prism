@@ -13,6 +13,8 @@ export type PlanWrite = {
   duration_days: number;
   /** What one period costs, in micro-units of USDT. Zero means not for sale. */
   price_micro: number;
+  /** Hidden templates are granted by an operator or invite, with renewal preserved. */
+  is_hidden: boolean;
   status: PlanStatus;
 };
 

@@ -110,9 +110,7 @@ func (r *StateRepo) DeleteRedeemCode(id string) error {
 // caller gets ErrNotFound without learning which - the four read the same on
 // purpose, so this endpoint cannot be used to find valid codes.
 //
-// The ledger write is the same one ApplyBalanceDelta performs; it is repeated
-// here rather than called, because calling it would open a second transaction
-// and the point is that both writes commit together.
+// The balance and ledger write share this transaction with the code claim.
 func (r *StateRepo) RedeemCodeAndCredit(codeHash []byte, entry model.BalanceEntry, nowNs int64) (model.BalanceEntry, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -137,36 +135,9 @@ func (r *StateRepo) RedeemCodeAndCredit(codeHash []byte, entry model.BalanceEntr
 		return model.BalanceEntry{}, ErrNotFound
 	}
 
-	current, err := balanceForUpdate(tx, entry.UserID)
+	entry, err = applyBalanceDeltaTx(tx, entry)
 	if err != nil {
 		return model.BalanceEntry{}, err
-	}
-	after, err := checkedBalanceAfter(current, entry.DeltaMicro)
-	if err != nil {
-		return model.BalanceEntry{}, err
-	}
-	if _, err := tx.Exec(`
-		INSERT INTO user_balance (user_id, balance_micro, updated_at_ns)
-		VALUES (?, ?, ?)
-		ON CONFLICT(user_id) DO UPDATE SET
-			balance_micro = excluded.balance_micro,
-			updated_at_ns = excluded.updated_at_ns
-	`, entry.UserID, after, entry.CreatedAtNs); err != nil {
-		return model.BalanceEntry{}, fmt.Errorf("write balance: %w", err)
-	}
-
-	entry.BalanceAfterMicro = after
-	if _, err := tx.Exec(`
-		INSERT INTO balance_ledger (id, user_id, delta_micro, balance_after_micro,
-		                            reason, ref_id, request_id, note, actor, created_at_ns)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, entry.ID, entry.UserID, entry.DeltaMicro, entry.BalanceAfterMicro,
-		entry.Reason, entry.RefID, entry.RequestID, entry.Note, entry.Actor,
-		entry.CreatedAtNs); err != nil {
-		if isSQLiteUniqueConstraint(err) {
-			return model.BalanceEntry{}, fmt.Errorf("%w: that balance change was already applied", ErrConflict)
-		}
-		return model.BalanceEntry{}, fmt.Errorf("write ledger: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {

@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Activity, ArrowUpRight, Boxes, Cable, ChartNoAxesColumn, ChevronDown, ClipboardList, Coins, FileClock, KeyRound, ListChecks, LogOut, Menu as MenuIcon, Network, PackageCheck, PanelLeftClose, PanelLeftOpen, ReceiptText, Search, ServerCog, Settings2, ShieldCheck, Tags, UsersRound, WalletCards, Waypoints, type LucideIcon } from "lucide-react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { ApiError, logout } from "../lib/api-client";
@@ -110,10 +110,11 @@ function AccountMenu({
   onAccount: () => void;
   onLogout: () => void;
 }) {
+  const triggerRef = useRef<HTMLButtonElement>(null);
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger asChild>
-        <ControlButton variant="ghost" className="workspace-account-trigger" aria-label={t("账户菜单")}>
+        <ControlButton ref={triggerRef} variant="ghost" className="workspace-account-trigger" aria-label={t("账户菜单")}>
           <span className="workspace-account-trigger__avatar" aria-hidden>{(username[0] || "P").toUpperCase()}</span>
           <span className="workspace-account-trigger__copy">
             <strong>{username || t("账户")}</strong>
@@ -123,7 +124,16 @@ function AccountMenu({
         </ControlButton>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content sideOffset={8} align="end" className="workspace-account-menu" aria-label={t("账户菜单")}>
+        <DropdownMenu.Content
+          sideOffset={8}
+          align="end"
+          className="workspace-account-menu"
+          aria-label={t("账户菜单")}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            triggerRef.current?.focus({ preventScroll: true });
+          }}
+        >
           <DropdownMenu.Item onSelect={onAccount}>
             <ShieldCheck size={15} aria-hidden />
             <span>{t("账户安全")}</span>
@@ -196,6 +206,7 @@ export function AppShell() {
   })();
   const username = session.user?.username ?? "";
   const workspaceLabel = isAdmin ? t("运营控制平面") : t("租户自助工作台");
+  const mobileNavTriggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     setMobileNavOpen(false);
@@ -262,6 +273,7 @@ export function AppShell() {
         <header className="workspace-topbar">
           <div className="workspace-topbar__lead">
             <ControlButton
+              ref={mobileNavTriggerRef}
               variant="ghost"
               size="icon"
               className="workspace-mobile-menu"
@@ -311,7 +323,7 @@ export function AppShell() {
         </main>
       </div>
 
-      <InspectorDrawer open={mobileNavOpen} onOpenChange={setMobileNavOpen} title={workspaceLabel} eyebrow="Prism">
+      <InspectorDrawer open={mobileNavOpen} onOpenChange={setMobileNavOpen} title={workspaceLabel} eyebrow="Prism" restoreFocusTargetRef={mobileNavTriggerRef}>
         <nav className="workspace-mobile-nav" aria-label={t("主导航")}>
           <NavigationLinks items={navItems} pathname={location.pathname} t={t} mobile onNavigate={() => setMobileNavOpen(false)} />
           <div className="workspace-mobile-nav__footer">

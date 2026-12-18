@@ -19,7 +19,16 @@ export function Page({ children }: { children: ReactNode }) {
     const root = rootRef.current;
     if (!root) return;
 
+    let cancelledByModalFocus = root.ownerDocument.querySelector('[role="dialog"]') !== null;
+    const cancelOnModalFocus = (event: FocusEvent) => {
+      if (event.target instanceof HTMLElement && event.target.closest('[role="dialog"]')) {
+        cancelledByModalFocus = true;
+      }
+    };
+    root.ownerDocument.addEventListener("focusin", cancelOnModalFocus);
+
     const focusHeading = () => {
+      if (cancelledByModalFocus || root.ownerDocument.querySelector('[role="dialog"]')) return false;
       const heading = root.querySelector<HTMLElement>("h1");
       if (!heading) return false;
       heading.tabIndex = -1;
@@ -27,13 +36,19 @@ export function Page({ children }: { children: ReactNode }) {
       return true;
     };
 
-    if (focusHeading()) return;
+    if (focusHeading()) {
+      root.ownerDocument.removeEventListener("focusin", cancelOnModalFocus);
+      return;
+    }
 
     const observer = new MutationObserver(() => {
       if (focusHeading()) observer.disconnect();
     });
     observer.observe(root, { childList: true, subtree: true });
-    return () => observer.disconnect();
+    return () => {
+      root.ownerDocument.removeEventListener("focusin", cancelOnModalFocus);
+      observer.disconnect();
+    };
   }, [location.pathname]);
 
   return (

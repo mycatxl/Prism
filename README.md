@@ -2,7 +2,7 @@
 
 # Prism
 
-**Release target: v0.5.0** · Container image: `ghcr.io/mycatxl/prism:0.5.0`
+**Release target: v0.6.0** · Container image: `ghcr.io/mycatxl/prism:0.6.0`
 
 Prism is a single-port proxy router with a multi-tenant control plane. It brings upstream nodes, platform routing, sticky account leases, HTTP/HTTPS forwarding, SOCKS5 and reverse-proxy access into one service, with an embedded web console for operators and tenants.
 
@@ -25,7 +25,7 @@ The Default platform sets no minimum purity score, while still requiring current
 Requires Go **1.27.0+**, Node.js **22.12.0+**, npm and make. The build installs frontend dependencies, bundles the console and embeds it in the Go binary.
 
 ```bash
-make build VERSION=v0.5.0
+make build VERSION=v0.6.0
 ./bin/prism init --admin-username admin
 ./bin/prism run
 ```
@@ -44,7 +44,7 @@ cp docker-compose.yml.example docker-compose.yml
 Choose the image source:
 
 - **Build this checkout:** keep `build:` and run `docker compose build`.
-- **Use the published release:** remove the entire `build:` block, keep `image: ghcr.io/mycatxl/prism:0.5.0`, and run `docker compose pull` once that release is published.
+- **Use the published release:** remove the entire `build:` block, keep `image: ghcr.io/mycatxl/prism:0.6.0`, and run `docker compose pull` once that release is published.
 
 Then initialize the shared state volume once and start the service:
 
@@ -55,7 +55,7 @@ docker compose up -d
 
 Save the generated administrator password and sign in at `http://127.0.0.1:2260/ui/`. The container entrypoint prepares directories and runs as the `prism` user; it does not create an administrator automatically. The initialization container's `/tmp/.env` is temporary, so the host `.env` supplies the running service's configuration token. This token remains required by startup validation and cannot authenticate proxy traffic.
 
-The example binds host port 2260 to loopback and persists state, cache and logs in named volumes. Git release tag `v0.5.0` produces container tag `0.5.0`, without the `v` prefix.
+The example binds host port 2260 to loopback and persists state, cache and logs in named volumes. Git release tag `v0.6.0` produces container tag `0.6.0`, without the `v` prefix.
 
 ### Prepare proxy access
 
@@ -93,7 +93,7 @@ Browser / API / payment callback         HTTP CONNECT / SOCKS5 client
 
 Use HTTP reverse proxies or ordinary Cloudflare Tunnel public hostnames for management HTTP. HTTP CONNECT and SOCKS5 clients need direct TCP access or a suitable L4 path. Prism currently does not parse PROXY protocol v1/v2; an ordinary L4 proxy that replaces the source address also replaces per-client attribution. See [the ingress guide](docs/INGRESS.md) for trusted XFF, port policies and firewall examples.
 
-One Prism process owns each state directory. SQLite stores accounts, subscriptions, usage and audit data alongside cache and intelligence databases; key snapshots and connection registries live in that process. A directory lock prevents two processes opening the same state directory. Shared-state clustering, cross-instance revocation and quota synchronization are outside v0.5.0.
+One Prism process owns each state directory. SQLite stores accounts, subscriptions, usage and audit data alongside cache and intelligence databases; key snapshots and connection registries live in that process. A directory lock prevents two processes opening the same state directory. Shared-state clustering, cross-instance revocation and quota synchronization are outside v0.6.0.
 
 Additional endpoints can enable selected proxy protocols. `PRISM_ADMIN_LISTEN=host:port` adds a management-only listener for `/ui/`, `/api/` and `/healthz`; the primary listener continues to expose management routes.
 
@@ -111,16 +111,16 @@ The single-host design point is 10,000 registered users and 1 Gbps of combined c
 
 ## Upgrade and recovery
 
-Before upgrading to v0.5.0, take a coordinated backup of **state.db, cache.db, intel.db and pepper**, and separately preserve private `.env`, service/container and reverse-proxy settings. See the [recovery guide](docs/RECOVERY.md). Keep existing storage volumes and configuration; upgrades do not run `init` or remove volumes.
+Before upgrading to v0.6.0, take a coordinated backup of **state.db, cache.db, intel.db and pepper**, and separately preserve private `.env`, service/container and reverse-proxy settings. See the [recovery guide](docs/RECOVERY.md). Keep existing storage volumes and configuration; upgrades do not run `init` or remove volumes.
 
-For a deployment using the published image, update its image tag to `0.5.0`, then:
+For a deployment using the published image, update its image tag to `0.6.0` once that release is published, then:
 
 ```bash
 docker compose pull
 docker compose up -d
 ```
 
-For a source deployment, rebuild with `make build VERSION=v0.5.0` and replace the service binary through the deployment's normal procedure.
+For a source deployment, rebuild with `make build VERSION=v0.6.0` and replace the service binary through the deployment's normal procedure.
 
 If the sole administrator loses access, stop that installation and back it up. On a protected local Bash console, create a new recovery administrator using the installation's actual state/cache paths and an incident reference:
 
@@ -139,7 +139,7 @@ Choose an unused username and a random password of at least 12 characters; disab
 ## Build and verify
 
 ```bash
-make build VERSION=v0.5.0  # frontend bundle and binary
+make build VERSION=v0.6.0  # frontend bundle and binary
 make verify                # vet, tests, race, coverage, protocol and frontend checks
 make test-ui               # Chromium UI checks; install Playwright Chromium first
 make smoke                 # end-to-end binary checks in a disposable local fixture

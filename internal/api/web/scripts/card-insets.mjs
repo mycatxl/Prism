@@ -5,7 +5,7 @@ export function measureCardInsets() {
     ".workspace-card", ".workspace-surface-card", ".workspace-section",
     ".workspace-data-grid__cell", ".pricing-card", ".workspace-object-list",
     ".key-card-grid .workspace-object-row", ".workspace-command",
-    ".workspace-advanced-filters", ".workspace-filter-toolbar", ".workspace-empty",
+    ".workspace-filter-toolbar", ".workspace-empty",
     ".workspace-table-region",
   ].join(", ");
   const controls = "button, input, select, textarea, [role='button']:not(.workspace-object-row), .workspace-status, .workspace-badge";

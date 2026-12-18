@@ -143,35 +143,34 @@ func TestBuiltinRulesLoadAndValidate(t *testing.T) {
 	}
 }
 
-// TestNetflixCalibratedAgainstRealResponse pins the measured Netflix behaviour:
-// both title pages answer 301 with a region-prefixed Location and an empty body.
-// Before the calibration the licensed 301 fell through to default: unknown, and
-// the body_regex could never match an empty body.
-func TestNetflixCalibratedAgainstRealResponse(t *testing.T) {
+func TestNetflixAnonymousSuccessfulTitleRoutesAreAvailable(t *testing.T) {
 	rule := builtinRuleForTest(t, "netflix")
-	original := netflixRedirect("80100172")
-
+	original := response("original", 301, "")
+	original.Header = http.Header{"Location": []string{"https://www.netflix.com/jp-en/title/80100172"}}
 	available := map[string]stepResult{"original": original, "licensed": netflixRedirect("70143836")}
-	if outcome := classify(rule, available); outcome != OutcomeAvailable {
-		t.Fatalf("outcome = %q, want %q", outcome, OutcomeAvailable)
+	if outcome := classify(rule, available); outcome != OutcomeUnknown {
+		t.Fatalf("redirect-only original title outcome = %q, want %q until final title route is checked", outcome, OutcomeUnknown)
 	}
 	if region := extractRegion(rule.Region, available); region != "JP" {
 		t.Fatalf("region = %q, want %q", region, "JP")
 	}
 
-	// The licensed title is refused while the original one still redirects.
-	regionLimited := map[string]stepResult{
-		"original": original,
-		"licensed": {ID: "licensed", Status: http.StatusForbidden, Connected: true},
+	original = response("original", 200, `<html><title>Watch Dark | Netflix</title><div data-uia="title-info">Watch Dark</div></html>`)
+	licensed := response("licensed", 200, `<html><title>Breaking Bad | Netflix</title><div data-uia="title-info">Watch Breaking Bad</div></html>`)
+	available = map[string]stepResult{"original": original, "licensed": licensed}
+	if outcome := classify(rule, available); outcome != OutcomeAvailable {
+		t.Fatalf("anonymous successful title pages outcome = %q, want available", outcome)
 	}
+
+	regionLimited := map[string]stepResult{"original": original, "licensed": {ID: "licensed", Status: http.StatusForbidden, Connected: true}}
 	if outcome := classify(rule, regionLimited); outcome != OutcomeRegionLimited {
 		t.Fatalf("outcome = %q, want %q", outcome, OutcomeRegionLimited)
 	}
 }
 
-// TestCalibratedBuiltinOutcomes replays the 2026-09-25 captures against the
-// shipped rules.
-func TestCalibratedBuiltinOutcomes(t *testing.T) {
+// TestBuiltinOutcomeFixtures checks representative positive and negative
+// matcher inputs against the shipped rules; these fixtures are not live captures.
+func TestBuiltinOutcomeFixtures(t *testing.T) {
 	cases := []struct {
 		check      string
 		step       string
@@ -185,26 +184,29 @@ func TestCalibratedBuiltinOutcomes(t *testing.T) {
 				Body: `<p id="wci" class="_wafchallengeid">Please wait...</p><script>{"slardarClient": "SlardarWAF"}</script>`},
 		},
 		{
-			check: "claude", step: "home", want: OutcomeCaptcha,
-			result: stepResult{ID: "home", Status: http.StatusForbidden, Connected: true,
+			check: "claude", step: "bootstrap", want: OutcomeCaptcha,
+			result: stepResult{ID: "bootstrap", Status: http.StatusForbidden, Connected: true,
 				Body: `<script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1?ray=abc"></script>`},
 		},
 		{
-			check: "gemini", step: "home", want: OutcomeAvailable,
-			result: stepResult{ID: "home", Status: http.StatusOK, Connected: true,
-				Body: strings.Repeat("<html>", 16)},
+			check: "claude", step: "bootstrap", want: OutcomeAvailable,
+			result: stepResult{ID: "bootstrap", Status: http.StatusOK, Connected: true, Body: `<html><title>Claude</title><main><script>window.__remixContext={"state":{"loaderData":{}}}</script><h1>Sign in</h1></main></html>`},
 		},
 		{
-			// The live capture was 403 with this body; the status is 200 here so
-			// only the "type":"dc" marker (not the bare 403 rule) can match.
+			check: "gemini", step: "home", want: OutcomeAvailable,
+			result: stepResult{ID: "home", Status: http.StatusOK, Connected: true, Body: `<main>Gemini WIZ_global_data</main>`},
+		},
+		{
+			check: "chatgpt", step: "original", want: OutcomeAvailable,
+			result: stepResult{ID: "original", Status: http.StatusOK, Connected: true, Body: `<html><title>ChatGPT</title><main><a href="https://auth.openai.com">Sign in</a></main></html>`},
+		},
+		{
 			check: "chatgpt", step: "probe", want: OutcomeBlocked,
-			result: stepResult{ID: "probe", Status: http.StatusOK, Connected: true,
-				Body: `{"cf_details":"Request is not allowed. Please try again later.", "type":"dc"}`},
+			result: stepResult{ID: "probe", Status: http.StatusOK, Connected: true, Body: `{"cf_details":"Request is not allowed. Please try again later.", "type":"dc"}`},
 		},
 		{
 			check: "youtube_premium", step: "premium", want: OutcomeAvailable, wantRegion: "JP",
-			result: stepResult{ID: "premium", Status: http.StatusOK, Connected: true,
-				Body: `<link rel="alternate" href="https://www.youtube.com/premium">"countryCode":"JP"</link>`},
+			result: stepResult{ID: "premium", Status: http.StatusOK, Connected: true, Body: `<ytd-app>ytcfg.set({"GL":"JP"}) Sign in</ytd-app>`},
 		},
 	}
 	for _, tc := range cases {
@@ -225,7 +227,7 @@ func TestCalibratedBuiltinOutcomes(t *testing.T) {
 
 // TestYoutubeRegionMarkerIsInsideTheBodyCap pins the 2026-10-02 fix. Measured
 // against a real response, "countryCode":"XX" first appears at byte offset
-// ~866312 of an ~888 KB body, while youtube_premium reads at most 131072 bytes —
+// ~866312 of an ~888 KB body, while youtube_premium reads at most 262144 bytes —
 // so a body_regex anchored on countryCode can never match and the region stayed
 // empty. The early ytcfg "GL" field carries the same value at ~56 KiB, inside the
 // cap. This test builds a body with exactly that layout: GL early, countryCode
@@ -245,30 +247,24 @@ func TestYoutubeRegionMarkerIsInsideTheBodyCap(t *testing.T) {
 	if cap <= glOffset {
 		t.Fatalf("max_body_bytes = %d leaves no room for the measured GL offset %d", cap, glOffset)
 	}
-	// The filler is one full cap wide, so countryCode lands past the truncation
-	// point and only the early GL marker survives.
-	body := strings.Repeat("x", glOffset) +
-		`{"GL":"JP","HL":"en"}` + strings.Repeat("y", cap) +
-		`"countryCode":"JP"` + strings.Repeat("z", 4096)
-
-	// The engine truncates the body at max_body_bytes before matching, so the
-	// countryCode marker is gone by the time the regex runs.
+	const serviceShell = `<html><ytd-app><script>ytcfg.set({"INNERTUBE_CONTEXT_CLIENT_NAME":"WEB"})</script></ytd-app>`
+	if glOffset < len(serviceShell) {
+		t.Fatalf("measured region marker offset %d overlaps the service shell (%d bytes)", glOffset, len(serviceShell))
+	}
+	body := serviceShell + strings.Repeat("x", glOffset-len(serviceShell)) + `"GL":"JP"` + strings.Repeat("y", cap) + `"countryCode":"US"`
 	truncated := body
 	if len(truncated) > cap {
 		truncated = truncated[:cap]
 	}
-	if strings.Contains(truncated, `"countryCode"`) {
-		t.Fatal("test fixture is wrong: countryCode must fall outside the cap")
+	if !strings.Contains(truncated, `"GL":"JP"`) || strings.Contains(truncated, `"countryCode":"US"`) {
+		t.Fatalf("fixture markers are not on opposite sides of the actual %d byte cap", cap)
 	}
-
-	steps := map[string]stepResult{"premium": {
-		ID: "premium", Status: http.StatusOK, Connected: true, Body: truncated,
-	}}
-	if region := extractRegion(rule.Region, steps); region != "JP" {
-		t.Fatalf("region = %q, want %q: the matcher must read the early GL marker", region, "JP")
-	}
+	steps := map[string]stepResult{"premium": {ID: "premium", Status: http.StatusOK, Connected: true, Body: truncated}}
 	if outcome := classify(rule, steps); outcome != OutcomeAvailable {
-		t.Fatalf("outcome = %q, want %q", outcome, OutcomeAvailable)
+		t.Fatalf("near-cap endpoint boot marker outcome=%q, want available", outcome)
+	}
+	if region := extractRegion(rule.Region, steps); region != "JP" {
+		t.Fatalf("near-cap endpoint region=%q, want JP from the in-window GL marker", region)
 	}
 }
 
@@ -312,8 +308,7 @@ func TestTiktokRegionMarkerIsInsideTheBodyCap(t *testing.T) {
 	// A page shaped like the measured ones: the marker sits at the measured
 	// offset and ~270 KB of page follows, so the page is longer than the cap
 	// while the marker stays inside it.
-	body := strings.Repeat("x", regionOffset) +
-		`,"region":"NL",` + strings.Repeat("y", 270000)
+	body := strings.Repeat("x", regionOffset) + `,"region":"NL","SIGI_STATE":{}}` + strings.Repeat("y", 270000)
 	truncated := body
 	if len(truncated) > cap {
 		truncated = truncated[:cap]
@@ -329,7 +324,7 @@ func TestTiktokRegionMarkerIsInsideTheBodyCap(t *testing.T) {
 		t.Fatalf("region = %q, want %q: the matcher must read the marker inside the cap", region, "NL")
 	}
 	if outcome := classify(rule, steps); outcome != OutcomeAvailable {
-		t.Fatalf("outcome = %q, want %q", outcome, OutcomeAvailable)
+		t.Fatalf("outcome = %q, want %q for an anonymous successful homepage", outcome, OutcomeAvailable)
 	}
 
 	// The other measured shape: the 1462-byte challenge page carries no region,
@@ -346,69 +341,25 @@ func TestTiktokRegionMarkerIsInsideTheBodyCap(t *testing.T) {
 	}
 }
 
-// TestTiktokBlockedMarkerPrecedesAvailable pins the ordering of the one tiktok
-// matcher that has never been observed in a real response.
-//
-// "Your account is currently unavailable" does not exist anywhere else in the
-// repository and did not come from a capture: it entered this rule in 0d0553b,
-// which built the built-in rules from a plan document that has since been removed
-// -- and that document only said "a blocked page is judged blocked" without naming
-// a marker. Measured 2026-09-28 over 480 requests (43 challenge pages, 388 full
-// pages): zero hits. TikTok's actual region notice is a different string, "This
-// account isn't available in your country or region.", and it sits in the page's
-// i18n dictionary at byte ~199026 -- past the 163840 cap -- and appears on 386 of
-// 391 pages including every US page, so it is not a signal either.
-//
-// The matcher therefore stays as an unobserved fallback, and what this test can
-// still guarantee is that it is evaluated before the bare status_in: [200] rule.
-// If the order were reversed, a blocked page answering 200 would be reported as
-// available, which is the failure mode youtube_premium had on 2026-10-02.
-func TestTiktokBlockedMarkerPrecedesAvailable(t *testing.T) {
+// TestTiktokChallengePrecedesAnonymousSuccess distinguishes the known WAF
+// challenge from an ordinary anonymous HTTP 200 homepage.
+func TestTiktokChallengePrecedesAnonymousSuccess(t *testing.T) {
 	rule := builtinRuleForTest(t, "tiktok")
-
-	blockedIndex, availableIndex := -1, -1
-	for i, outcome := range rule.Outcomes {
-		switch outcome.Outcome {
-		case OutcomeBlocked:
-			if blockedIndex < 0 {
-				blockedIndex = i
-			}
-		case OutcomeAvailable:
-			if availableIndex < 0 {
-				availableIndex = i
-			}
-		}
+	// A known WAF challenge stays distinct; ordinary anonymous success does not
+	// need a region field to establish reachability.
+	challenge := map[string]stepResult{"home": {ID: "home", Status: http.StatusOK, Connected: true, Body: `<p id="wci" class="_wafchallengeid">Please wait...</p><script>{"slardarClient":"SlardarWAF"}</script>`}}
+	if got := classify(rule, challenge); got != OutcomeCaptcha {
+		t.Fatalf("challenge=%q, want captcha", got)
 	}
-	if blockedIndex < 0 || availableIndex < 0 {
-		t.Fatalf("tiktok outcomes = %+v, want both a blocked and an available rule", rule.Outcomes)
-	}
-	if blockedIndex > availableIndex {
-		t.Fatalf("the first blocked rule is at %d but available is at %d: a 200 blocked page would be reported as available",
-			blockedIndex, availableIndex)
-	}
-
-	// A 200 whose body carries the marker must classify as blocked, not available.
-	blocked := map[string]stepResult{"home": {
-		ID: "home", Status: http.StatusOK, Connected: true,
-		Body: `<html>Your account is currently unavailable</html>`,
-	}}
-	if outcome := classify(rule, blocked); outcome != OutcomeBlocked {
-		t.Fatalf("outcome = %q, want %q for a 200 carrying the blocked marker", outcome, OutcomeBlocked)
-	}
-
-	// And the marker is inside the window, so the bounded read does not hide it.
-	if cap := rule.Steps[0].Request.MaxBodyBytes; cap < 1024 {
-		t.Fatalf("max_body_bytes = %d is too small for the marker to be readable at all", cap)
+	generic := map[string]stepResult{"home": {ID: "home", Status: http.StatusOK, Connected: true, Body: `<html><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">{"SIGI_STATE":{}}</script><main>For You</main></html>`}}
+	if got := classify(rule, generic); got != OutcomeAvailable {
+		t.Fatalf("generic homepage=%q, want available", got)
 	}
 }
 
-// TestNetflixBodyIsNotReadByAnyMatcher pins the 2026-10-02 trim. Measured across
-// 208 real nodes, most Netflix answers carry a full page and the old 262144 cap
-// was read to the end on both steps (116 requests: mean 251523, median 262144),
-// about 137 KB per node -- yet the outcomes match on status codes only and the
-// region comes from the Location header. A cap above a few KiB can only buy
-// bytes that nothing reads, so this test fails if it grows back.
-func TestNetflixBodyIsNotReadByAnyMatcher(t *testing.T) {
+// TestNetflixBodyReadRemainsBounded keeps the response cap modest while
+// ensuring the known short challenge marker remains matchable.
+func TestNetflixBodyReadRemainsBounded(t *testing.T) {
 	rule := builtinRuleForTest(t, "netflix")
 	const maxUseful = 8192
 	for _, step := range rule.Steps {
@@ -416,19 +367,32 @@ func TestNetflixBodyIsNotReadByAnyMatcher(t *testing.T) {
 			continue
 		}
 		if step.Request.MaxBodyBytes > maxUseful {
-			t.Fatalf("step %s max_body_bytes = %d, want <= %d: no matcher reads the body",
+			t.Fatalf("step %s max_body_bytes = %d, want <= %d",
 				step.ID, step.Request.MaxBodyBytes, maxUseful)
 		}
 	}
 
-	// A full page with no region prefix in Location: still classified as
-	// available (status code only) and the region stays empty.
+	// Only title-specific response content proves reachability; a generic HTTP 200 does not.
 	full := map[string]stepResult{
-		"original": {ID: "original", Status: http.StatusOK, Connected: true, Body: strings.Repeat("x", maxUseful)},
-		"licensed": {ID: "licensed", Status: http.StatusOK, Connected: true, Body: strings.Repeat("x", maxUseful)},
+		"original": {ID: "original", Status: http.StatusOK, FinalURL: "https://www.netflix.com/jp-en/title/80100172", Connected: true, Body: `<html><title>Watch Dark | Netflix</title><div data-uia="title-info">Watch Dark</div></html>`},
+		"licensed": {ID: "licensed", Status: http.StatusOK, FinalURL: "https://www.netflix.com/jp-en/title/70143836", Connected: true, Body: `<html><title>Breaking Bad | Netflix</title><div data-uia="title-info">Watch Breaking Bad</div></html>`},
 	}
 	if outcome := classify(rule, full); outcome != OutcomeAvailable {
-		t.Fatalf("outcome = %q, want %q", outcome, OutcomeAvailable)
+		t.Fatalf("outcome = %q, want available for anonymous title-page responses", outcome)
+	}
+	generic := map[string]stepResult{
+		"original": {ID: "original", Status: http.StatusOK, Connected: true, Body: `<html><title>Generic error page</title></html>`},
+		"licensed": full["licensed"],
+	}
+	if outcome := classify(rule, generic); outcome != OutcomeUnknown {
+		t.Fatalf("outcome = %q, want unknown for generic HTTP 200 error page", outcome)
+	}
+	challenge := map[string]stepResult{
+		"original": {ID: "original", Status: http.StatusOK, Connected: true, Body: `<script>challenge-platform</script>`},
+		"licensed": full["licensed"],
+	}
+	if outcome := classify(rule, challenge); outcome != OutcomeCaptcha {
+		t.Fatalf("outcome = %q, want captcha for a challenge response", outcome)
 	}
 	if region := extractRegion(rule.Region, full); region != "" {
 		t.Fatalf("region = %q, want empty without a region-prefixed Location", region)
@@ -476,6 +440,200 @@ func classify(rule *Rule, steps map[string]stepResult) string {
 		}
 	}
 	return outcome
+}
+
+func response(id string, status int, body string) stepResult {
+	result := stepResult{ID: id, Status: status, Connected: true, Body: body}
+	switch id {
+	case "original":
+		result.FinalURL = "https://www.netflix.com/title/80100172"
+	case "licensed":
+		result.FinalURL = "https://www.netflix.com/title/70143836"
+	}
+	return result
+}
+
+func TestGeminiAnonymousSuccessDoesNotRequireRegionMetadata(t *testing.T) {
+	rule := builtinRuleForTest(t, "gemini")
+	steps := map[string]stepResult{"home": {ID: "home", Status: http.StatusOK, Connected: true, Body: `<html><script>window.WIZ_global_data={}</script><main>Gemini</main></html>`}}
+	if got := classify(rule, steps); got != OutcomeAvailable {
+		t.Fatalf("anonymous 200 outcome=%q, want available", got)
+	}
+}
+
+func TestGoogleSearchAnonymousSuccessIsAvailable(t *testing.T) {
+	rule := builtinRuleForTest(t, "google_captcha")
+	result := stepResult{ID: "search", Status: http.StatusOK, Connected: true, Body: `<html><div id="search"><h3 data-ved="0">Search results</h3></div></html>`}
+	if got := classify(rule, map[string]stepResult{"search": result}); got != OutcomeAvailable {
+		t.Fatalf("structured search response=%q, want available", got)
+	}
+	result.Header = http.Header{"Location": []string{"/sorry/index?continue=/search"}}
+
+	if got := classify(rule, map[string]stepResult{"search": result}); got != OutcomeCaptcha {
+		t.Fatalf("search challenge redirect=%q, want captcha", got)
+	}
+}
+
+func TestClaudeLoginShellWithGenericLoaderDataIsAvailable(t *testing.T) {
+	rule := builtinRuleForTest(t, "claude")
+	for _, body := range []string{
+		`<html><title>Claude</title><script>window.__remixContext={"state":{"loaderData":{"root":{"user":null}}}}</script><h1>Sign in</h1></html>`,
+	} {
+		result := stepResult{ID: "bootstrap", Status: http.StatusOK, Connected: true, Body: body}
+		if got := classify(rule, map[string]stepResult{"bootstrap": result}); got != OutcomeAvailable {
+			t.Fatalf("login shell=%q, want available (body %s)", got, body)
+		}
+	}
+}
+
+func TestYoutubePremiumLoginShellDoesNotRequireAdFreeEntitlement(t *testing.T) {
+	rule := builtinRuleForTest(t, "youtube_premium")
+	result := stepResult{ID: "premium", Status: http.StatusOK, Connected: true, Body: `<html><ytd-app><script>ytcfg.set({"GL":"JP"})</script><main><h1>Sign in</h1></main></ytd-app></html>`}
+	if got := classify(rule, map[string]stepResult{"premium": result}); got != OutcomeAvailable {
+		t.Fatalf("anonymous login shell=%q, want available", got)
+	}
+}
+
+// TestBuiltinUnlockReachabilityContract treats a successful anonymous response
+// from each target service as reachability. These are rule fixtures, not live
+// captures or calibration evidence.
+func TestBuiltinUnlockReachabilityContract(t *testing.T) {
+	cases := []struct {
+		name  string
+		rule  string
+		steps map[string]stepResult
+	}{
+		{"chatgpt homepage", "chatgpt", map[string]stepResult{"original": response("original", 200, `<html><title>ChatGPT</title><main><a href="https://auth.openai.com">Sign in</a></main></html>`)}},
+		{"claude anonymous login", "claude", map[string]stepResult{"bootstrap": response("bootstrap", 200, `<html><title>Claude</title><script>window.__remixContext={"state":{"loaderData":{"root":{"user":null}}}}</script><h1>Sign in</h1></html>`)}},
+		{"gemini", "gemini", map[string]stepResult{"home": response("home", 200, `<html><script>window.WIZ_global_data={}</script><main>Gemini</main></html>`)}},
+		{"google search", "google_captcha", map[string]stepResult{"search": response("search", 200, `<html><div id="rso"><div class="MjjYud">Search results</div></div><div id="search"><h3 data-ved="0">result</h3></div></html>`)}},
+		{"netflix both title routes", "netflix", map[string]stepResult{"original": response("original", 200, `<html><title>Watch Dark | Netflix</title><div data-uia="title-info">Watch Dark</div></html>`), "licensed": response("licensed", 200, `<html><title>Breaking Bad | Netflix</title><div data-uia="title-info">Watch Breaking Bad</div></html>`)}},
+		{"tiktok without region metadata", "tiktok", map[string]stepResult{"home": response("home", 200, `<html><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">{"SIGI_STATE":{}}</script><main>For You</main></html>`)}},
+		{"youtube", "youtube_premium", map[string]stepResult{"premium": response("premium", 200, `<html><ytd-app><script>ytcfg.set({"GL":"JP"})</script><h1>Sign in</h1></ytd-app></html>`)}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := classify(builtinRuleForTest(t, tc.rule), tc.steps); got != OutcomeAvailable {
+				t.Fatalf("outcome = %q, want %q for an anonymous successful response", got, OutcomeAvailable)
+			}
+		})
+	}
+}
+
+func TestBuiltinUnlockNonSuccessContract(t *testing.T) {
+	cases := []struct {
+		name  string
+		rule  string
+		steps map[string]stepResult
+		want  string
+	}{
+		{"chatgpt challenge 200", "chatgpt", map[string]stepResult{"probe": response("probe", 200, `{"cf_details":"Request is not allowed", "type": "dc"}`)}, OutcomeBlocked},
+		{"chatgpt challenge JSON tolerates whitespace without web shell", "chatgpt", map[string]stepResult{"probe": response("probe", 200, `{"cf_details":"Request is not allowed", "type":  "dc"}`), "original": response("original", 200, `<html><title>Error</title></html>`)}, OutcomeBlocked},
+		{"chatgpt unsupported country without web shell", "chatgpt", map[string]stepResult{"probe": response("probe", 200, `unsupported_country`), "original": response("original", 200, `<html><title>Error</title></html>`)}, OutcomeBlocked},
+		{"chatgpt legacy VPN marker without web shell", "chatgpt", map[string]stepResult{"probe": response("probe", 200, `VPN`), "original": response("original", 200, `<html><title>Error</title></html>`)}, OutcomeCaptcha},
+		{"chatgpt challenge-platform without web shell", "chatgpt", map[string]stepResult{"probe": response("probe", 200, `<script src="/cdn-cgi/challenge-platform/chl_page"></script>`), "original": response("original", 200, `<html><title>Error</title></html>`)}, OutcomeCaptcha},
+		{"chatgpt probe transport failure", "chatgpt", map[string]stepResult{"probe": {ID: "probe", ErrKind: "timeout"}, "original": {ID: "original", ErrKind: "timeout"}}, OutcomeError},
+		{"claude challenge 200", "claude", map[string]stepResult{"bootstrap": response("bootstrap", 200, `<script src="/cdn-cgi/challenge-platform/chl_page"></script>`)}, OutcomeCaptcha},
+		{"claude denial", "claude", map[string]stepResult{"bootstrap": response("bootstrap", 403, `denied`)}, OutcomeCaptcha},
+		{"claude transport failure", "claude", map[string]stepResult{"bootstrap": {ID: "bootstrap", ErrKind: "timeout"}}, OutcomeError},
+		{"gemini challenge 200", "gemini", map[string]stepResult{"home": response("home", 200, `<script src="/cdn-cgi/challenge-platform/chl_page"></script>`)}, OutcomeCaptcha},
+		{"gemini denial", "gemini", map[string]stepResult{"home": response("home", 403, `denied`)}, OutcomeBlocked},
+		{"gemini region denial 200", "gemini", map[string]stepResult{"home": response("home", 200, `not available in your region`)}, OutcomeRegionLimited},
+		{"gemini rate limit", "gemini", map[string]stepResult{"home": response("home", 429, `slow down`)}, OutcomeCaptcha},
+		{"gemini transport failure", "gemini", map[string]stepResult{"home": {ID: "home", ErrKind: "timeout"}}, OutcomeError},
+		{"google challenge terms without rejection context", "google_captcha", map[string]stepResult{"search": response("search", 200, `<html>/sorry/ unusual traffic g-recaptcha</html>`)}, OutcomeUnknown},
+		{"google rate limit", "google_captcha", map[string]stepResult{"search": response("search", 429, `slow down`)}, OutcomeCaptcha},
+		{"google sorry redirect", "google_captcha", map[string]stepResult{"search": {ID: "search", Status: 302, Connected: true, Header: http.Header{"Location": []string{"/sorry/index"}}}}, OutcomeCaptcha},
+		{"google transport failure", "google_captcha", map[string]stepResult{"search": {ID: "search", ErrKind: "timeout"}}, OutcomeError},
+		{"netflix challenge 200", "netflix", map[string]stepResult{
+			"original": response("original", 200, `<script src="/cdn-cgi/challenge-platform/chl_page"></script>`),
+			"licensed": response("licensed", 200, `<main>Title details</main>`),
+		}, OutcomeCaptcha},
+		{"netflix challenge token 200", "netflix", map[string]stepResult{
+			"original": response("original", 200, `<script>g-recaptcha</script>`),
+			"licensed": response("licensed", 200, `<main>Title details</main>`),
+		}, OutcomeCaptcha},
+		{"netflix original failure despite licensed success", "netflix", map[string]stepResult{
+			"original": {ID: "original", ErrKind: "timeout"},
+			"licensed": response("licensed", 200, `<main>Title details</main>`),
+		}, OutcomeError},
+		{"netflix original denial", "netflix", map[string]stepResult{
+			"original": response("original", 403, `denied`),
+			"licensed": response("licensed", 200, `<main>Title details</main>`),
+		}, OutcomeBlocked},
+		{"netflix licensed denial", "netflix", map[string]stepResult{
+			"original": response("original", 200, `<main>Title details</main>`),
+			"licensed": response("licensed", 403, `denied`),
+		}, OutcomeRegionLimited},
+		{"netflix licensed transport failure", "netflix", map[string]stepResult{
+			"original": response("original", 200, `<main>Title details</main>`),
+			"licensed": {ID: "licensed", ErrKind: "timeout"},
+		}, OutcomeError},
+		{"tiktok challenge 200", "tiktok", map[string]stepResult{"home": response("home", 200, `<p id="wci" class="_wafchallengeid"></p><script>SlardarWAF</script>`)}, OutcomeCaptcha},
+		{"tiktok denial", "tiktok", map[string]stepResult{"home": response("home", 403, `denied`)}, OutcomeBlocked},
+		{"tiktok rate limit", "tiktok", map[string]stepResult{"home": response("home", 429, `slow down`)}, OutcomeCaptcha},
+		{"tiktok transport failure", "tiktok", map[string]stepResult{"home": {ID: "home", ErrKind: "timeout"}}, OutcomeError},
+		{"youtube challenge 200", "youtube_premium", map[string]stepResult{"premium": response("premium", 200, `<script src="/cdn-cgi/challenge-platform/chl_page"></script>`)}, OutcomeCaptcha},
+		{"youtube country denial 200", "youtube_premium", map[string]stepResult{"premium": response("premium", 200, `Premium is not available in your country`)}, OutcomeRegionLimited},
+		{"youtube denial", "youtube_premium", map[string]stepResult{"premium": response("premium", 403, `denied`)}, OutcomeBlocked},
+		{"youtube rate limit", "youtube_premium", map[string]stepResult{"premium": response("premium", 429, `slow down`)}, OutcomeBlocked},
+		{"youtube transport failure", "youtube_premium", map[string]stepResult{"premium": {ID: "premium", ErrKind: "timeout"}}, OutcomeError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := classify(builtinRuleForTest(t, tc.rule), tc.steps); got != tc.want {
+				t.Fatalf("outcome = %q, want %q for response %+v", got, tc.want, tc.steps)
+			}
+		})
+	}
+}
+
+func TestBuiltinUnlockReachabilityRejectsEmptyAndErrorPages(t *testing.T) {
+	cases := []struct {
+		name  string
+		rule  string
+		steps map[string]stepResult
+	}{
+		{"chatgpt empty response", "chatgpt", map[string]stepResult{"original": response("original", 200, ""), "probe": response("probe", 200, "application/json model")}},
+		{"chatgpt generic page despite mobile success", "chatgpt", map[string]stepResult{"original": response("original", 200, `<html><title>Error</title></html>`), "probe": response("probe", 200, "application/json model")}},
+		{"claude empty response", "claude", map[string]stepResult{"bootstrap": response("bootstrap", 200, "")}},
+		{"claude generic access-denied page", "claude", map[string]stepResult{"bootstrap": response("bootstrap", 200, `<html><title>Access denied</title><body>Access denied</body></html>`)}},
+		{"gemini empty response", "gemini", map[string]stepResult{"home": response("home", 200, "")}},
+		{"gemini generic error page", "gemini", map[string]stepResult{"home": response("home", 200, `<html><title>Error</title><body>Internal server error</body></html>`)}},
+		{"gemini branded unavailable page", "gemini", map[string]stepResult{"home": response("home", 200, `<html><title>Gemini</title><main>Service is unavailable</main></html>`)}},
+		{"google empty response", "google_captcha", map[string]stepResult{"search": response("search", 200, "")}},
+		{"google generic error page", "google_captcha", map[string]stepResult{"search": response("search", 200, `<html><title>Not found</title><body>Search unavailable</body></html>`)}},
+		{"netflix empty final title response", "netflix", map[string]stepResult{
+			"original": response("original", 200, ""), "licensed": response("licensed", 200, ""),
+		}},
+		{"netflix redirected error page", "netflix", map[string]stepResult{
+			"original": {ID: "original", Status: 302, Connected: true, Header: http.Header{"Location": []string{"/error"}}},
+			"licensed": {ID: "licensed", Status: 302, Connected: true, Header: http.Header{"Location": []string{"/error"}}},
+		}},
+		{"netflix redirect and licensed 200 error", "netflix", map[string]stepResult{
+			"original": {ID: "original", Status: 302, Connected: true, Header: http.Header{"Location": []string{"https://www.netflix.com/jp-en/title/80100172"}}},
+			"licensed": response("licensed", 200, `<html><title>Error</title></html>`),
+		}},
+		{"netflix generic title strings", "netflix", map[string]stepResult{
+			"original": response("original", 200, `<html><h1>Watch now</h1><p>Netflix error</p></html>`),
+			"licensed": response("licensed", 200, `<html><h1>Watch now</h1><p>Netflix error</p></html>`),
+		}},
+		{"netflix followed redirect error page", "netflix", map[string]stepResult{
+			"original": response("original", 200, `<html><title>Error</title><body>Something went wrong</body></html>`),
+			"licensed": response("licensed", 200, `<html><title>Error</title><body>Something went wrong</body></html>`),
+		}},
+		{"tiktok empty response", "tiktok", map[string]stepResult{"home": response("home", 200, "")}},
+		{"tiktok generic access-denied page", "tiktok", map[string]stepResult{"home": response("home", 200, `<html><title>Access denied</title></html>`)}},
+		{"youtube empty and feature-page response", "youtube_premium", map[string]stepResult{"premium": response("premium", 200, "")}},
+		{"youtube generic error page", "youtube_premium", map[string]stepResult{"premium": response("premium", 200, `<html><title>Error</title><body>Service unavailable</body></html>`)}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := classify(builtinRuleForTest(t, tc.rule), tc.steps); got != OutcomeUnknown {
+				t.Fatalf("generic, empty, or failed response was classified available: %+v", tc.steps)
+			}
+		})
+	}
 }
 
 // regionFixtureYAML is a minimal valid rule with the region block under test.

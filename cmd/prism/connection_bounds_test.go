@@ -335,7 +335,7 @@ func TestNoBareHTTPServerInProductionSources(t *testing.T) {
 				}
 			}
 			switch name {
-			case ".git", "node_modules", "vendor", "dist", "testdata":
+			case ".git", ".local", "node_modules", "vendor", "dist", "testdata":
 				return fs.SkipDir
 			}
 			return nil

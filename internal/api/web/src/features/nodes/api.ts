@@ -154,6 +154,8 @@ function appendNodeFilters(query: URLSearchParams, filters: NodeListQuery): void
   appendIfNotEmpty("verdict", filters.verdict);
   appendIfNotEmpty("confidence_min", filters.confidence_min);
   appendIfNotEmpty("country", filters.country?.toUpperCase());
+  // Legacy capability means only that the platform has a route to this service;
+  // the unlock picker uses check=<id>:available exclusively.
   if (filters.native !== undefined) {
     query.set("native", String(filters.native));
   }
@@ -161,12 +163,18 @@ function appendNodeFilters(query: URLSearchParams, filters: NodeListQuery): void
     query.set("asn", String(filters.asn));
   }
   // `check` is repeatable; each entry is "<check id>:<outcome>".
-  for (const check of filters.check ?? []) {
-    const trimmed = check.trim();
-    if (trimmed) {
-      query.append("check", trimmed);
-    }
+  const selectedCheckIDs = new Set<string>();
+  if (filters.capability) {
+    const id = filters.capability.trim().toLowerCase();
+    if (/^[a-z0-9_-]{1,64}$/.test(id)) selectedCheckIDs.add(id);
   }
+  for (const check of filters.check ?? []) {
+    const [rawID, rawOutcome] = check.split(":", 2);
+    if (rawID === undefined || rawOutcome?.trim().toLowerCase() !== "available") continue;
+    const id = rawID.trim().toLowerCase();
+    if (/^[a-z0-9_-]{1,64}$/.test(id)) selectedCheckIDs.add(id);
+  }
+  for (const id of selectedCheckIDs) query.append("check", `${id}:available`);
 
   if (filters.circuit_open !== undefined) {
     query.set("circuit_open", String(filters.circuit_open));
@@ -179,17 +187,20 @@ function appendNodeFilters(query: URLSearchParams, filters: NodeListQuery): void
   }
 }
 
-export async function listNodes(filters: NodeListQuery, signal?: AbortSignal): Promise<PageResponse<NodeSummary>> {
+export function buildNodeListQuery(filters: NodeListQuery): URLSearchParams {
   const query = new URLSearchParams({
     limit: String(filters.limit ?? 50),
+    offset: String(filters.offset ?? 0),
     sort_by: filters.sort_by || "tag",
     sort_order: filters.sort_order || "asc",
   });
   if (filters.cursor) query.set("cursor", filters.cursor);
-  else query.set("offset", String(filters.offset ?? 0));
-
   appendNodeFilters(query, filters);
+  return query;
+}
 
+export async function listNodes(filters: NodeListQuery, signal?: AbortSignal): Promise<PageResponse<NodeSummary>> {
+  const query = buildNodeListQuery(filters);
   const data = await apiRequest<ApiNodePage | null>(`${basePath}?${query.toString()}`, { signal });
   const items = Array.isArray(data?.items) ? data.items.filter(isApiNodeSummary) : [];
   return {

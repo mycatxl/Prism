@@ -66,6 +66,9 @@ func TestPaymentURLChecksBlockPrivateResolutionAndWarnOnMissingDerivedURLs(t *te
 	cfg := config.NewDefaultRuntimeConfig()
 	cfg.LDCNotifyURL = "https://merchant.example/api/v1/public/ldc/notify"
 	checks := cp.CheckPaymentURLs(context.Background(), []byte(`{"ldc_enabled":true}`), cfg)
+	if called || len(checks) != 0 {
+		t.Fatal("a disabled gateway checked unchanged callback URLs")
+	}
 	// Enabling checks both URLs, including a return URL derived from the checkout origin.
 	cfg.LDCEnabled = true
 	checks = cp.CheckPaymentURLs(context.Background(), []byte(`{"ldc_enabled":true}`), cfg)

@@ -57,6 +57,18 @@ def main():
                 print("[smoke] invalid-key CLI: exit=" + str(result.returncode) + " code=" + observed)
                 live.require(result.returncode == 1 and report.get("code") == "AUTH_REJECTED", "BAD_KEY_NOT_REJECTED")
             else:
+                if result.returncode != 0:
+                    details = report
+                    protocols = details.get("protocols", {}) if isinstance(details, dict) else {}
+                    summary = ",".join(
+                        name + ":" + str(item.get("status", "?")) + "/" + str(item.get("code", "-"))
+                        + "/evidence=" + str(len(item.get("evidence", [])))
+                        for name, item in protocols.items() if isinstance(item, dict))
+                    print("[smoke] binary CLI rejected: exit=" + str(result.returncode)
+                          + " status=" + str(details.get("status", "?"))
+                          + " code=" + str(details.get("code", "?"))
+                          + " offline_checks=" + str(details.get("offline_checks", "?"))
+                          + " protocols=" + (summary or "none"))
                 live.require(result.returncode == 0, "BINARY_ACCEPTANCE_FAILED")
                 live.require(report.get("offline_checks") == "PASS" and all(
                     p["status"] == "PASS" and len(p["evidence"]) == 3 for p in report["protocols"].values()), "BINARY_EVIDENCE_INCOMPLETE")

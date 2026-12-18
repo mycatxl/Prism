@@ -947,7 +947,11 @@ func (e *stepExecutor) checksStep(ctx context.Context, jobID, nodeHash string) j
 			continue
 		}
 		stored++
-		outcomes[result.CheckID] = result.Outcome
+		// Keep every executed result in node_checks for diagnostics, but only
+		// expose accessible services in the job's result summary.
+		if result.Outcome == checks.OutcomeAvailable {
+			outcomes[result.CheckID] = result.Outcome
+		}
 	}
 	if len(notRun) > 0 {
 		// The rules that did run are already stored; the item comes back for the

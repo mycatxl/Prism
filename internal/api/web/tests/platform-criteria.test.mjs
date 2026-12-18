@@ -29,6 +29,7 @@ async function loadFormModel() {
 const {
   defaultPlatformFormValues,
   listValues,
+  platformToFormValues,
   requiredChecksToText,
   textToRequiredChecks,
   toggleListValue,
@@ -111,16 +112,49 @@ test("an untouched form sends no quality policy at all", () => {
   assert.equal(payload.quality_policy, undefined);
 });
 
-test("required checks round-trip through the line-based form value", () => {
-  const text = requiredChecksToText({ netflix: "available", chatgpt: "blocked" });
-  assert.equal(text, "chatgpt:blocked\nnetflix:available");
-  assert.deepEqual(textToRequiredChecks(text), { chatgpt: "blocked", netflix: "available" });
+test("each selected service defaults to available and round-trips through the form", () => {
+  const text = requiredChecksToText({ netflix: "", chatgpt: "available" });
+  assert.equal(text, "chatgpt:available\nnetflix:available");
+  assert.deepEqual(textToRequiredChecks(text), { chatgpt: "available", netflix: "available" });
+  assert.equal(requiredChecksToText({ chatgpt: "blocked" }), "chatgpt:available");
 });
 
-test("a required check without an outcome means any outcome", () => {
-  assert.deepEqual(textToRequiredChecks("netflix"), { netflix: "" });
-  assert.deepEqual(textToRequiredChecks("netflix\n"), { netflix: "" });
+test("legacy empty outcomes normalize to available; an empty selection has no requirement", () => {
+  assert.deepEqual(textToRequiredChecks("netflix"), { netflix: "available" });
+  assert.deepEqual(textToRequiredChecks("netflix:"), { netflix: "available" });
   assert.deepEqual(textToRequiredChecks(""), {});
+});
+
+test("legacy non-available service outcomes normalize before editing a platform", () => {
+  const platform = {
+    id: "p-legacy",
+    name: "Legacy",
+    sticky_ttl: "",
+    regex_filters: [],
+    region_filters: [],
+    ip_types: [],
+    purity_bands: [],
+    subscription_filters: [],
+    protocols: [],
+    routable_node_count: 0,
+    reverse_proxy_miss_action: "TREAT_AS_EMPTY",
+    reverse_proxy_empty_account_behavior: "RANDOM",
+    reverse_proxy_fixed_account_header: "Authorization",
+    allocation_policy: "BALANCED",
+    passive_circuit_breaker_disabled: false,
+    quality_policy: { required_checks: { chatgpt: "blocked" } },
+    updated_at: "",
+  };
+  const values = platformToFormValues(platform);
+  const text = values.required_checks_text;
+  assert.equal(text, "chatgpt:available");
+  assert.deepEqual(toPlatformUpdateInput({ ...values, name: "Legacy edited" }, platform.quality_policy).quality_policy,
+    { required_checks: { chatgpt: "available" } });
+});
+
+test("newly selected services submit available admission requirements", () => {
+  const payload = toPlatformCreateInput({ ...defaultPlatformFormValues, name: "gated", required_checks_text: "gemini:" });
+  assert.deepEqual(payload.quality_policy, { required_checks: { gemini: "available" } });
 });
 
 test("the unlock editor keeps the policy fields it does not edit", () => {
@@ -136,7 +170,7 @@ test("the unlock editor keeps the policy fields it does not edit", () => {
   assert.deepEqual(payload.quality_policy, {
     min_purity: 70,
     allowed_verdicts: ["favorable"],
-    required_checks: { chatgpt: "blocked" },
+    required_checks: { chatgpt: "available" },
   });
 });
 

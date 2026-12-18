@@ -63,6 +63,8 @@ type PurchasablePlan struct {
 type PurchaseInput struct {
 	PlanID    string `json:"plan_id"`
 	RequestID string `json:"request_id"`
+	// Optional for existing API clients; the console binds its displayed price.
+	ExpectedPriceMicro *int64 `json:"expected_price_micro,omitempty"`
 }
 
 // RenewInput is the accepted body of a self-service renewal.
@@ -98,7 +100,7 @@ type RenewalView struct {
 	Failed int `json:"failed"`
 }
 
-// SelfPlans returns the plans a customer may buy.
+// SelfPlans returns the public plans a customer may buy.
 //
 // A plan with no price is not for sale. That is not the same as free: an
 // operator grants it, and listing it here would offer a purchase that would
@@ -116,7 +118,7 @@ func (s *ControlPlaneService) SelfPlans() ([]PurchasablePlan, error) {
 
 	result := make([]PurchasablePlan, 0, len(plans))
 	for _, plan := range plans {
-		if plan.Status != planStatusActive || plan.PriceMicro <= 0 {
+		if plan.Status != planStatusActive || plan.PriceMicro <= 0 || plan.IsHidden {
 			continue
 		}
 		result = append(result, PurchasablePlan{
@@ -161,19 +163,27 @@ func (s *ControlPlaneService) SelfPurchase(userID string, in PurchaseInput, nowN
 	if len(requestID) > maxPurchaseRequestID {
 		return PurchaseResultView{}, invalidArg("request_id: too long")
 	}
+	if in.ExpectedPriceMicro != nil && (*in.ExpectedPriceMicro <= 0 || *in.ExpectedPriceMicro > maxBalanceMicro) {
+		return PurchaseResultView{}, invalidArg("expected_price_micro: the amount is out of range")
+	}
 
 	plan, err := s.Engine.GetPlan(planID)
 	if err != nil {
 		return PurchaseResultView{}, mapPlanLookupError(err)
 	}
-	if plan.Status != planStatusActive {
-		return PurchaseResultView{}, invalidArg("plan_id: the plan is disabled")
-	}
-	if plan.PriceMicro <= 0 {
-		return PurchaseResultView{}, invalidArg("plan_id: the plan is not for sale")
-	}
-	if plan.DurationDays <= 0 {
-		return PurchaseResultView{}, invalidArg("plan_id: the plan has no duration")
+	// Hidden templates reach the transaction's visibility check: it refuses
+	// new purchases but still returns an owned, already committed purchase on
+	// a retry. Hiding a template must not turn a paid response retry into 404.
+	if !plan.IsHidden {
+		if plan.Status != planStatusActive {
+			return PurchaseResultView{}, invalidArg("plan_id: the plan is disabled")
+		}
+		if plan.PriceMicro <= 0 {
+			return PurchaseResultView{}, invalidArg("plan_id: the plan is not for sale")
+		}
+		if plan.DurationDays <= 0 {
+			return PurchaseResultView{}, invalidArg("plan_id: the plan has no duration")
+		}
 	}
 
 	snapshot, err := planSnapshotJSON(*plan)
@@ -200,10 +210,14 @@ func (s *ControlPlaneService) SelfPurchase(userID string, in PurchaseInput, nowN
 		Status:           model.SubscriptionStatusActive,
 	}
 	periodTransition := s.Usage.BeginUserPeriodTransition(userID)
+	price := plan.PriceMicro
+	if in.ExpectedPriceMicro != nil {
+		price = *in.ExpectedPriceMicro
+	}
 	result, err := s.Engine.PurchasePlanWithBalance(row, model.BalanceEntry{
 		ID:          entryID,
 		UserID:      userID,
-		DeltaMicro:  -plan.PriceMicro,
+		DeltaMicro:  -price,
 		Reason:      model.BalanceReasonPurchase,
 		RefID:       plan.ID,
 		RequestID:   requestID,
@@ -212,6 +226,14 @@ func (s *ControlPlaneService) SelfPurchase(userID string, in PurchaseInput, nowN
 	if errors.Is(err, state.ErrInsufficientBalance) {
 		periodTransition.Cancel()
 		return PurchaseResultView{}, invalidArg("balance: not enough to buy this plan")
+	}
+	if errors.Is(err, state.ErrNotFound) {
+		periodTransition.Cancel()
+		return PurchaseResultView{}, mapPlanLookupError(err)
+	}
+	if errors.Is(err, state.ErrPlanQuoteChanged) {
+		periodTransition.Cancel()
+		return PurchaseResultView{}, conflict("the plan changed; refresh the catalogue and confirm it again")
 	}
 	if errors.Is(err, state.ErrConflict) {
 		periodTransition.Cancel()

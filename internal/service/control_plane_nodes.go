@@ -356,25 +356,24 @@ func (s *ControlPlaneService) nodeEntryMatchesFilters(
 	if filters.Protocol != nil && entry.Protocol != *filters.Protocol {
 		return false
 	}
-	// Legacy quality filters (quality_state, risk_grade) still read the
-	// inspection summary, exactly as before.
+	// Legacy quality filters still read the inspection summary.
 	if filters.QualityState != nil || filters.RiskGrade != nil {
-		state := "unobserved"
 		summary := s.nodeQuality(entry.GetEgressIP(), entry.Hash.Hex())
-		grade := quality.EffectiveRiskGrade(summary)
-		if summary.Assessment != nil {
-			state = summary.Assessment.State
-		}
-		if filters.QualityState != nil && state != *filters.QualityState {
+		if filters.QualityState != nil && summary.State != *filters.QualityState {
 			return false
 		}
-		if filters.RiskGrade != nil && grade != *filters.RiskGrade {
+		if filters.RiskGrade != nil && quality.EffectiveRiskGrade(summary) != *filters.RiskGrade {
 			return false
 		}
 	}
 	// intel filters, served from the in-memory assessment projection.
 	if hasIntelFilters(filters) {
-		if !s.nodeIntelMatchesFilters(s.nodeIntel(entry, time.Now().UTC()), filters) {
+		now := time.Now().UTC()
+		intelView := s.nodeIntel(entry, now)
+		if len(filters.Checks) > 0 {
+			intelView.Checks = s.currentNodeChecksVisible(entry.Hash, entry, now)
+		}
+		if !s.nodeIntelMatchesFilters(intelView, filters) {
 			return false
 		}
 	}

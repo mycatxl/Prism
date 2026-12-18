@@ -9,6 +9,7 @@ import {
   ControlSwitch,
   ControlTextarea,
   DetailFact,
+  Disclosure,
   EmptyWorkState,
   InspectorDrawer,
   ObjectList,
@@ -22,6 +23,7 @@ import { useToast } from "../../hooks/useToast";
 import { useI18n } from "../../i18n";
 import { formatApiErrorMessage } from "../../lib/error-message";
 import { formatDateTime } from "../../lib/time";
+import { checkServiceName } from "../intel/checkPresentation";
 import {
   JOB_ITEM_PAGE_SIZE_OPTIONS,
   JOB_PAGE_SIZE_OPTIONS,
@@ -81,13 +83,45 @@ function formatRequest(raw: string) {
   try { return JSON.stringify(JSON.parse(value), null, 2); } catch { return value; }
 }
 
-function formatResult(raw: string) {
+function formatResult(raw: string, translate: (key: string) => string = (key) => key) {
   const value = raw.trim();
-  if (!value || value === "{}") return "";
+  if (!value || value === "{}") return { services: [] as string[], details: [] as string[] };
   try {
     const parsed = JSON.parse(value) as Record<string, unknown>;
-    return Object.entries(parsed).map(([key, item]) => `${key}=${typeof item === "object" ? JSON.stringify(item) : String(item)}`).join("\n");
-  } catch { return value; }
+    let services: string[] = [];
+    if (parsed && typeof parsed === "object" && Object.hasOwn(parsed, "checks")) {
+      const checks = parsed.checks;
+      if (checks && typeof checks === "object" && !Array.isArray(checks)) {
+        services = Object.entries(checks)
+          .filter(([, outcome]) => outcome === "available")
+          .map(([checkID]) => checkServiceName(checkID));
+      }
+      delete parsed.checks;
+    }
+    delete parsed.checks_stored;
+    delete parsed.checks_skipped;
+    delete parsed.offline_lookups;
+    const details = Object.entries(parsed).map(([key, item]) => `${key}=${typeof item === "object" ? JSON.stringify(item) : String(item)}`);
+    return { services: services.map((service) => translate(service)), details };
+  } catch { return { services: [] as string[], details: [value] }; }
+}
+
+export function JobResultDisclosure({ summary, translate }: { summary: ReturnType<typeof formatResult>; translate: (key: string) => string }) {
+  if (!summary.services.length && !summary.details.length) return undefined;
+  return (
+    <div className="job-result-summary">
+      {summary.services.length ? (
+        <ul className="job-result-services" aria-label={translate("可达服务")}>
+          {summary.services.map((service) => <li key={service}>{service}</li>)}
+        </ul>
+      ) : null}
+      {summary.details.length ? (
+        <Disclosure title={translate("检测结果")} className="workspace-disclosure--compact">
+          <pre className="workspace-code-block">{summary.details.join("\n").slice(0, 2048)}</pre>
+        </Disclosure>
+      ) : null}
+    </div>
+  );
 }
 
 function ProgressBar({ job }: { job: IntelJob }) {
@@ -141,7 +175,7 @@ function JobDetailDrawer({ jobId, onClose, showToast }: { jobId: string; onClose
   return <InspectorDrawer open onOpenChange={(open) => { if (!open) onClose(); }} title={t("任务详情")} eyebrow="Inventory / detection job" footer={<div className="workspace-drawer-actions"><ControlButton variant="ghost" size="sm" onPress={onClose}>{t("关闭")}</ControlButton>{job && !isTerminalJobStatus(job.status) ? <ControlButton variant="danger" size="sm" onPress={() => setCancelOpen(true)}><Ban size={14} aria-hidden />{t("取消任务")}</ControlButton> : null}<ControlButton variant="secondary" size="sm" onPress={() => retryMutation.mutate()} isDisabled={!job || job.failed <= 0} loading={retryMutation.isPending}><RotateCcw size={14} aria-hidden />{t("重试失败项")}</ControlButton></div>}>
     {detailQuery.isError && !job ? <EmptyWorkState embedded title={t("任务详情读取失败")} detail={formatApiErrorMessage(detailQuery.error, t)} action={<ControlButton variant="secondary" size="sm" onPress={() => void detailQuery.refetch()}>{t("重试")}</ControlButton>} /> : null}
     {detailQuery.isLoading && !job ? <div className="workspace-register-state"><span className="workspace-spinner" aria-hidden />{t("正在加载任务详情")}</div> : null}
-    {job ? <div className="workspace-stack"><div className="workspace-platform-inspector__identity"><span className="workspace-platform-row__mark" aria-hidden>JOB</span><div><strong>{job.id}</strong><code>{job.created_by}</code></div><StatusMark tone={toneForStatus(job.status)} label={labelOf(JOB_STATUS_LABELS, job.status, t)} /></div><div className="workspace-readout-grid"><DetailFact label={t("任务种类")} value={labelOf(JOB_KIND_LABELS, job.kind, t)} /><DetailFact label={t("进度")} value={<span className="readout">{progressLabel(job, t)}</span>} mono /><DetailFact label={t("优先级")} value={job.priority} mono /><DetailFact label={t("创建时间")} value={formatNs(job.created_at_ns)} mono /><DetailFact label={t("开始时间")} value={formatNs(job.started_at_ns)} mono /><DetailFact label={t("完成时间")} value={formatNs(job.finished_at_ns)} mono /></div><ProgressBar job={job}/><div className="workspace-status-line"><StatusMark tone={streamState === "live" ? "signal" : streamState === "error" ? "alert" : "warn"} label={t({ idle: "实时连接", connecting: "实时连接中", live: "实时连接", reconnecting: "实时重连中", ended: "实时推送已结束", error: "实时连接中断" }[streamState])}/>{streamState === "error" ? <ControlButton variant="ghost" size="sm" onPress={stream.reconnect}><RefreshCw size={14} aria-hidden />{t("重新连接")}</ControlButton> : null}</div>{job.error ? <p className="workspace-notice workspace-notice--alert"><AlertTriangle size={14} aria-hidden />{job.error}</p> : null}{streamState === "error" && running ? <p className="workspace-notice workspace-notice--warn">{t("实时推送不可用，已降级为每 10 秒轮询一次。")}</p> : null}{request ? <pre className="workspace-code-block">{request}</pre> : null}<WorkspaceCard eyebrow="Inventory / job items" title={t("节点结果")} meta={t("共 {{count}} 个节点", { count: total })}><div className="workspace-command"><div className="workspace-command__body"><ControlSelect label={t("节点状态")} items={[{ id: "", label: t("全部结果") }, ...JOB_ITEM_STATUS_FILTERS.slice(1).map((value) => ({ id: value, label: labelOf(ITEM_STATUS_LABELS, value, t) }))]} selectedKey={itemStatus} onSelectionChange={(key) => { setItemStatus(key ?? ""); setItemPage(0); }} /></div></div>{itemsQuery.isError && !itemsQuery.data ? <EmptyWorkState embedded title={t("节点结果读取失败")} detail={formatApiErrorMessage(itemsQuery.error, t)} action={<ControlButton variant="secondary" size="sm" onPress={() => void itemsQuery.refetch()}>{t("重试")}</ControlButton>} /> : null}{itemsQuery.isLoading && !itemsQuery.data ? <div className="workspace-register-state"><span className="workspace-spinner" aria-hidden />{t("正在加载节点结果")}</div> : null}{!itemsQuery.isLoading && !itemsQuery.isError && !items.length ? <EmptyWorkState embedded title={t("暂无节点结果")} /> : null}{items.length ? <ObjectList>{items.map((item) => <ObjectRow key={item.node_hash} leading={<span className="workspace-platform-row__mark" aria-hidden>{item.status === "done" ? "OK" : "NODE"}</span>} title={item.node_hash} subtitle={`${item.status === "failed" && item.step_index === 0 ? t("出口检测失败（已结束）") : labelOf(ITEM_STATUS_LABELS, item.status, t)} · ${t("第 {{step}} 步", { step: item.step_index })} ${labelOf(STEP_LABELS, String(item.step_index), t)}`} facts={<><span>{t("尝试") } <span className="readout">{item.attempts}</span></span><span>{item.error_code || t("无错误")}</span><span>{formatNs(item.updated_at_ns)}</span></>} status={<StatusMark tone={toneForStatus(item.status)} label={labelOf(ITEM_STATUS_LABELS, item.status, t)} />} action={formatResult(item.result_json) ? <details><summary>{t("检测结果")}</summary><pre className="workspace-code-block">{formatResult(item.result_json).slice(0, 2048)}</pre></details> : undefined} />)}</ObjectList> : null}{total ? <ControlPagination page={Math.min(itemPage, Math.max(0, Math.ceil(total / itemPageSize) - 1))} totalItems={total} pageSize={itemPageSize} pageSizes={JOB_ITEM_PAGE_SIZE_OPTIONS} disabled={itemsQuery.isFetching} labels={{ summary: ({ page: current, pages, start, end, total: count }) => t("第 {{page}} / {{pages}} 页 · {{start}}-{{end}} / {{total}}", { page: current, pages, start, end, total: count }), perPage: t("每页"), pageOption: (size) => `${size} / ${t("页")}`, previous: t("上一页"), next: t("下一页") }} onPageChange={setItemPage} onPageSizeChange={(size) => { setItemPageSize(size); setItemPage(0); }}/>: null}</WorkspaceCard></div> : null}
+    {job ? <div className="workspace-stack"><div className="workspace-platform-inspector__identity"><span className="workspace-platform-row__mark" aria-hidden>JOB</span><div><strong>{job.id}</strong><code>{job.created_by}</code></div><StatusMark tone={toneForStatus(job.status)} label={labelOf(JOB_STATUS_LABELS, job.status, t)} /></div><div className="workspace-readout-grid"><DetailFact label={t("任务种类")} value={labelOf(JOB_KIND_LABELS, job.kind, t)} /><DetailFact label={t("进度")} value={<span className="readout">{progressLabel(job, t)}</span>} mono /><DetailFact label={t("优先级")} value={job.priority} mono /><DetailFact label={t("创建时间")} value={formatNs(job.created_at_ns)} mono /><DetailFact label={t("开始时间")} value={formatNs(job.started_at_ns)} mono /><DetailFact label={t("完成时间")} value={formatNs(job.finished_at_ns)} mono /></div><ProgressBar job={job}/><div className="workspace-status-line"><StatusMark tone={streamState === "live" ? "signal" : streamState === "error" ? "alert" : "warn"} label={t({ idle: "实时连接", connecting: "实时连接中", live: "实时连接", reconnecting: "实时重连中", ended: "实时推送已结束", error: "实时连接中断" }[streamState])}/>{streamState === "error" ? <ControlButton variant="ghost" size="sm" onPress={stream.reconnect}><RefreshCw size={14} aria-hidden />{t("重新连接")}</ControlButton> : null}</div>{job.error ? <p className="workspace-notice workspace-notice--alert"><AlertTriangle size={14} aria-hidden />{job.error}</p> : null}{streamState === "error" && running ? <p className="workspace-notice workspace-notice--warn">{t("实时推送不可用，已降级为每 10 秒轮询一次。")}</p> : null}{request ? <pre className="workspace-code-block">{request}</pre> : null}<WorkspaceCard eyebrow="Inventory / job items" title={t("节点结果")} meta={t("共 {{count}} 个节点", { count: total })}><div className="workspace-command"><div className="workspace-command__body"><ControlSelect label={t("节点状态")} items={[{ id: "", label: t("全部结果") }, ...JOB_ITEM_STATUS_FILTERS.slice(1).map((value) => ({ id: value, label: labelOf(ITEM_STATUS_LABELS, value, t) }))]} selectedKey={itemStatus} onSelectionChange={(key) => { setItemStatus(key ?? ""); setItemPage(0); }} /></div></div>{itemsQuery.isError && !itemsQuery.data ? <EmptyWorkState embedded title={t("节点结果读取失败")} detail={formatApiErrorMessage(itemsQuery.error, t)} action={<ControlButton variant="secondary" size="sm" onPress={() => void itemsQuery.refetch()}>{t("重试")}</ControlButton>} /> : null}{itemsQuery.isLoading && !itemsQuery.data ? <div className="workspace-register-state"><span className="workspace-spinner" aria-hidden />{t("正在加载节点结果")}</div> : null}{!itemsQuery.isLoading && !itemsQuery.isError && !items.length ? <EmptyWorkState embedded title={t("暂无节点结果")} /> : null}{items.length ? <ObjectList>{items.map((item) => { const result = formatResult(item.result_json, t); return <ObjectRow key={item.node_hash} className={result.services.length ? "job-result-row" : undefined} leading={<span className="workspace-platform-row__mark" aria-hidden>{item.status === "done" ? "OK" : "NODE"}</span>} title={item.node_hash} subtitle={`${t("第 {{step}} 步", { step: item.step_index })} ${labelOf(STEP_LABELS, String(item.step_index), t)}`}  facts={<><span>{t("尝试") } <span className="readout">{item.attempts}</span></span>{item.error_code ? <span>{item.error_code}</span> : null}<span>{formatNs(item.updated_at_ns)}</span></>} status={<StatusMark tone={toneForStatus(item.status)} label={labelOf(ITEM_STATUS_LABELS, item.status, t)} />} action={<JobResultDisclosure summary={result} translate={t} />} />; })}</ObjectList> : null}{total ? <ControlPagination page={Math.min(itemPage, Math.max(0, Math.ceil(total / itemPageSize) - 1))} totalItems={total} pageSize={itemPageSize} pageSizes={JOB_ITEM_PAGE_SIZE_OPTIONS} disabled={itemsQuery.isFetching} labels={{ summary: ({ page: current, pages, start, end, total: count }) => t("第 {{page}} / {{pages}} 页 · {{start}}-{{end}} / {{total}}", { page: current, pages, start, end, total: count }), perPage: t("每页"), pageOption: (size) => `${size} / ${t("页")}`, previous: t("上一页"), next: t("下一页") }} onPageChange={setItemPage} onPageSizeChange={(size) => { setItemPageSize(size); setItemPage(0); }}/>: null}</WorkspaceCard></div> : null}
     <ConfirmDrawer open={cancelOpen} onOpenChange={setCancelOpen} title={t("确认取消任务")} eyebrow="Destructive action" message={t("确认取消任务 {{id}} 吗？正在处理的节点会停止。", { id: jobId })} cancelLabel={t("取消") } confirmLabel={t("确认取消")} loading={cancelMutation.isPending} onConfirm={() => cancelMutation.mutate()}/>
   </InspectorDrawer>;
 }

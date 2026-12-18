@@ -21,7 +21,7 @@ import {
 import { ToastContainer } from "../../components/control-plane";
 import { useToast } from "../../hooks/useToast";
 import { useI18n } from "../../i18n";
-import { getCurrentLocale, isEnglishLocale } from "../../i18n/locale";
+import { formatNanosecondDateTime as formatNsTime } from "../../lib/time";
 import { copyToClipboard } from "../../lib/clipboard";
 import { formatApiErrorMessage } from "../../lib/error-message";
 import { formatMicro, parseAmountToMicro } from "../../lib/money";
@@ -31,17 +31,8 @@ import type { AdminRedeemCode, AdminRedeemCodeItem } from "./types";
 const DEFAULT_PAGE_SIZE = 20;
 /** What the admin list endpoints accept; the server caps a single page at 100. */
 const PAGE_SIZE_OPTIONS = [20, 50, 100];
-const NANOS_PER_MILLI = 1_000_000;
 type CodeState = "usable" | "disabled";
 type CodeFilter = "all" | CodeState;
-
-function formatNsTime(ns?: number | null): string {
-  if (!ns || ns <= 0) return "-";
-  const date = new Date(Math.round(ns / NANOS_PER_MILLI));
-  if (Number.isNaN(date.getTime())) return "-";
-  const locale = isEnglishLocale(getCurrentLocale()) ? "en-US" : "zh-CN";
-  return new Intl.DateTimeFormat(locale, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(date);
-}
 
 function classifyCode(code: AdminRedeemCode): CodeState {
   return code.status === "active" ? "usable" : "disabled";

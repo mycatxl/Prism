@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Check, Copy, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowRight, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useId, useState } from "react";
 import {
   CommandSurface,
+  AccessKeySecretDialog,
   ConfirmDrawer,
   ControlButton,
   ControlCheckbox,
@@ -23,8 +24,8 @@ import { ToastContainer } from "../../components/control-plane";
 import { useToast } from "../../hooks/useToast";
 import { useI18n } from "../../i18n";
 import { getCurrentLocale, isEnglishLocale } from "../../i18n/locale";
-import { copyToClipboard } from "../../lib/clipboard";
 import { formatApiErrorMessage } from "../../lib/error-message";
+import { MAX_DURATION_DAYS, parseIntegerInput } from "../../lib/numbers";
 import { createKey, deleteKey, getKeys, getOverview } from "./api";
 import type { AccessKeyInput, AccessKeyView, CreateKeyResponse } from "./types";
 
@@ -177,6 +178,8 @@ export function KeysPage() {
               <DetailFact label={t("最后活跃")} value={selected.last_used_ns > 0 ? formatNsDateTime(selected.last_used_ns) : t("从未")} mono />
             </dl>
             <QueryBadge label={t("明文访问凭据只在创建成功后显示一次")} tone="warn" />
+            <p className="workspace-field-note">{t("丢失凭据后需要创建替代密钥；配置并验证新凭据后，再删除旧密钥。")}</p>
+            {limitReached ? <p className="workspace-notice workspace-notice--warn">{t("密钥名额已满。删除旧密钥后才能创建替代凭据，使用旧密钥的客户端会暂时断开。")}</p> : <ControlButton variant="secondary" size="sm" onPress={() => { setSelected(null); setCreateOpen(true); }}>{t("创建替代密钥")}</ControlButton>}
           </div>
         ) : null}
       </InspectorDrawer>
@@ -193,7 +196,7 @@ export function KeysPage() {
           void queryClient.invalidateQueries({ queryKey: ["me-overview"] });
         }}
       />
-      <SecretOnceDrawer key={createdSecret?.key.id ?? "secret"} data={createdSecret} onClose={() => setCreatedSecret(null)} />
+      <AccessKeySecretDialog key={createdSecret?.key.id ?? "secret"} credential={createdSecret?.credential ?? ""} onClose={() => setCreatedSecret(null)} />
       <ConfirmDrawer
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}
@@ -250,6 +253,7 @@ function CreateKeyDrawer({
   const togglePlatform = (platformID: string) => setSelectedPlatforms((current) => current.includes(platformID) ? current.filter((item) => item !== platformID) : [...current, platformID]);
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
+    if (createMutation.isPending) return;
     setErrorMsg("");
     const trimmedName = name.trim();
     if (!trimmedName) {
@@ -257,9 +261,9 @@ function CreateKeyDrawer({
       return;
     }
     const ips = ipRaw.split(/[\n,]+/).map((item) => item.trim()).filter(Boolean);
-    const parsedDays = expiresInDays.trim() ? parseInt(expiresInDays.trim(), 10) : undefined;
-    if (parsedDays !== undefined && (Number.isNaN(parsedDays) || parsedDays <= 0)) {
-      setErrorMsg(t("有效天数必须为大于 0 的整数"));
+    const parsedDays = expiresInDays.trim() ? parseIntegerInput(expiresInDays, 1, MAX_DURATION_DAYS) : undefined;
+    if (parsedDays === null) {
+      setErrorMsg(t("有效天数必须为 1–36500 的整数。"));
       return;
     }
     createMutation.mutate({ name: trimmedName, platforms: selectedPlatforms.length ? selectedPlatforms : undefined, ip_allowlist: ips.length ? ips : undefined, expires_in_days: parsedDays });
@@ -268,12 +272,14 @@ function CreateKeyDrawer({
   return (
     <InspectorDrawer
       open={open}
+      dismissible={!createMutation.isPending}
       onOpenChange={(next) => { if (!next) { createMutation.reset(); resetForm(); } onOpenChange(next); }}
       title={t("创建访问凭据密钥")}
       eyebrow={t("Self Service")}
-      footer={<><ControlButton variant="ghost" size="sm" onPress={() => onOpenChange(false)} isDisabled={createMutation.isPending}>{t("取消")}</ControlButton><ControlButton type="submit" form="create-key-form" variant="primary" size="sm" loading={createMutation.isPending}>{createMutation.isPending ? t("正在创建...") : t("确认创建")}</ControlButton></>}
+      footer={<><ControlButton variant="ghost" size="sm" onPress={() => { createMutation.reset(); resetForm(); onOpenChange(false); }} isDisabled={createMutation.isPending}>{t("取消")}</ControlButton><ControlButton type="submit" form="create-key-form" variant="primary" size="sm" loading={createMutation.isPending}>{createMutation.isPending ? t("正在创建...") : t("确认创建")}</ControlButton></>}
     >
       <form id="create-key-form" className="workspace-form-stack" onSubmit={handleSubmit}>
+        <p className="workspace-field-note">{t("完整凭据仅在创建成功后显示一次，请准备好安全的保存位置。")}</p>
         {errorMsg ? <p role="alert" className="workspace-form-error">{errorMsg}</p> : null}
         <ControlInput id={nameId} label={`${t("密钥名称")} *`} value={name} onChange={(event) => setName(event.target.value)} placeholder={t("例如: 生产环境客户端")} />
         <div className="workspace-field">
@@ -281,43 +287,8 @@ function CreateKeyDrawer({
           {platforms.length === 0 ? <p className="workspace-muted">{t("暂无可选平台；创建权限以当前有效套餐为准。")}</p> : <div className="grid gap-2 border border-rule bg-paper-inset p-4">{platforms.map((platform) => <ControlCheckbox key={platform.platform_id} isSelected={selectedPlatforms.includes(platform.platform_id)} onChange={() => togglePlatform(platform.platform_id)} label={platform.platform_name || platform.platform_id} hint={platform.platform_id} />)}</div>}
         </div>
         <ControlTextarea id={ipId} label={t("IP 白名单 (可选，多个逗号或换行分隔)")} value={ipRaw} onChange={(event) => setIpRaw(event.target.value)} placeholder={t("留空不限制，或填: 1.2.3.4, 5.6.7.8/24")} rows={4} />
-        <ControlInput id={expiresId} label={t("有效天数 (可选)")} type="number" min="1" value={expiresInDays} onChange={(event) => setExpiresInDays(event.target.value)} placeholder={t("留空则永不过期")} />
+        <ControlInput id={expiresId} label={t("有效天数 (可选)")} type="number" min="1" max={MAX_DURATION_DAYS} value={expiresInDays} onChange={(event) => setExpiresInDays(event.target.value)} placeholder={t("留空则永不过期")} />
       </form>
-    </InspectorDrawer>
-  );
-}
-
-function SecretOnceDrawer({ data, onClose }: { data: CreateKeyResponse | null; onClose: () => void }) {
-  const { t } = useI18n();
-  const [copied, setCopied] = useState(false);
-  const [copyError, setCopyError] = useState("");
-  const handleCopy = () => {
-    if (!data?.credential) return;
-    void copyToClipboard(data.credential).then((ok) => {
-      if (!ok) {
-        setCopied(false);
-        setCopyError(t("复制失败，请手动选择复制"));
-        return;
-      }
-      setCopyError("");
-      setCopied(true);
-    });
-  };
-  return (
-    <InspectorDrawer
-      open={Boolean(data)}
-      onOpenChange={(open) => { if (!open) onClose(); }}
-      title={t("密钥凭据已生成")}
-      eyebrow={t("Sensitive value")}
-      footer={<ControlButton variant="primary" size="sm" onPress={onClose}>{t("我已保存，关闭")}</ControlButton>}
-    >
-      <div className="workspace-stack">
-        <StatusMark tone="warn" label={t("请立即复制并妥善保管此凭据！出于安全考虑，该密钥将不再向任何人展示。")} />
-        <ControlInput label={t("明文访问凭据")} readOnly value={data?.credential || ""} className="font-mono" />
-        <ControlButton variant="secondary" size="sm" onPress={handleCopy}><>{copied ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}</>{copied ? t("已复制") : t("复制")}</ControlButton>
-        {copyError ? <p role="alert" className="workspace-form-error">{copyError}</p> : null}
-        <QueryBadge label={t("关闭后将不再显示明文凭据")} tone="warn" />
-      </div>
     </InspectorDrawer>
   );
 }

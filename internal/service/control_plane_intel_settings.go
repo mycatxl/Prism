@@ -168,8 +168,9 @@ func (s *ControlPlaneService) IntelChecks() (IntelChecks, error) {
 }
 
 // IntelUpdateCheck persists the enabled toggle of one rule under the
-// "check:<id>" provider id. The engine resolves that override on every run, so
-// the toggle is effective without a restart.
+// "check:<id>" provider id. After the write succeeds, the engine publishes a
+// fresh in-memory enabled-version snapshot so admissions observe the toggle
+// without reading provider settings on their hot path.
 func (s *ControlPlaneService) IntelUpdateCheck(id string, req IntelUpdateCheckRequest) (IntelCheckStatus, error) {
 	svc, serr := s.intelService()
 	if serr != nil {
@@ -197,6 +198,7 @@ func (s *ControlPlaneService) IntelUpdateCheck(id string, req IntelUpdateCheckRe
 	if err := s.Engine.UpsertIntelProviderSetting(row); err != nil {
 		return IntelCheckStatus{}, internal("persist check toggle", err)
 	}
+	engine.RefreshEnabledCheckVersions()
 	// Report the effective state the engine applies on the next run.
 	checksList, err := s.IntelChecks()
 	if err != nil {

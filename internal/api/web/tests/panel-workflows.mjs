@@ -7,7 +7,7 @@ const rulesPath = "/ui/ops/rules";
 const resourcePath = "/ui/ops/resources";
 
 export function registerPanelWorkflowChecks(check) {
-  check("workflow: toast feedback does not cover a centered dialog at any viewport", async ({ page, origin }) => {
+  check("workflow: toast feedback does not cover an anchored dialog at any viewport", async ({ page, origin }) => {
     const pattern = "**/api/v1/account-header-rules:resolve";
     await page.route(pattern, (route) => route.fulfill({ status: 503, json: { error: { code: "UI_TEST_FAILURE", message: "合成规则解析失败，请检查目标地址后重试。" } } }));
     try {

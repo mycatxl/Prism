@@ -48,6 +48,7 @@ const DEFAULT_CONFIG: RuntimeConfig = {
   tron_usdt_contract: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
   tron_trx_enabled: false,
   tron_trx_ratio: 1,
+  tron_trx_rate_source: "market",
   tron_window_minutes: 15,
 
   request_log_enabled: true,
@@ -127,6 +128,7 @@ function normalizeSystemConfig(raw: Partial<SystemConfigView> | null | undefined
     tron_usdt_contract: asString(raw.tron_usdt_contract, DEFAULT_CONFIG.tron_usdt_contract),
     tron_trx_enabled: Boolean(raw.tron_trx_enabled),
     tron_trx_ratio: asNumber(raw.tron_trx_ratio, DEFAULT_CONFIG.tron_trx_ratio),
+    tron_trx_rate_source: raw.tron_trx_rate_source === "fixed" ? "fixed" : "market",
     tron_window_minutes: asNumber(raw.tron_window_minutes, DEFAULT_CONFIG.tron_window_minutes),
     ldc_key_set: Boolean(raw.ldc_key_set),
     tron_api_key_set: Boolean(raw.tron_api_key_set),

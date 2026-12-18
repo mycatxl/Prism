@@ -9,14 +9,13 @@ import { formatApiErrorMessage } from "../../lib/error-message";
 import { opsPaths } from "../../lib/paths";
 import { formatRelativeTime } from "../../lib/time";
 import { createIntelJob } from "../jobs/api";
-import { checkOutcomeLabel, GEMINI_EVIDENCE_NOTE } from "../intel/checkPresentation";
+import { checkServiceName } from "../intel/checkPresentation";
 import { UnratedPurity, MeasurementTime } from "./quality/PurityStatus";
 import { validPurityScore } from "./quality/presentation";
 import { IPTypeBadge } from "./quality/QualityDetails";
 import {
   confidenceLabels,
   flagLabels,
-  outcomeTones,
   purityBands,
   stateLabels,
   typeLabels,
@@ -200,7 +199,7 @@ export function NodeIntelPanel({ intel, nodeHash, ready, notify }: {
   const state = intel?.state || "unassessed";
   const score = state === "stale" ? null : validPurityScore(intel?.purity_score);
   const band = purityBands.find((item) => item.id === intel?.purity_band);
-  const checks = Object.entries(intel?.checks || {});
+  const checks = Object.entries(intel?.checks || {}).filter(([, outcome]) => outcome === "available");
   return (
     <div className="space-y-4">
       {actions}
@@ -253,14 +252,12 @@ export function NodeIntelPanel({ intel, nodeHash, ready, notify }: {
             : t("暂未标记风险特征")}
         </Fact>
         {checks.length > 0 && (
-          <Fact label={t("检测结果")}>
-            {checks.map(([id, outcome]) => (
-              <Badge key={id} tone={outcomeTones[outcome] ?? "neutral"}>
-                <span className="readout">{id}</span>
-                <span>{t(checkOutcomeLabel(id, outcome))}</span>
-              </Badge>
-            ))}
-            {checks.some(([id]) => id === "gemini") ? <p className="workspace-muted">{t(GEMINI_EVIDENCE_NOTE)}</p> : null}
+          <Fact label={t("服务可达")}>
+            <ul aria-label={t("可达服务")} className="flex flex-wrap gap-x-3 gap-y-1">
+              {checks.map(([id]) => (
+                <li key={id} className="text-sm text-ink">{checkServiceName(id)}</li>
+              ))}
+            </ul>
           </Fact>
         )}
       </dl>

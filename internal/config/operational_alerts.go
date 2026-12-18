@@ -11,7 +11,7 @@ const (
 	DefaultAlertCooldownMinutes = 15
 )
 
-// Older system_config rows decode new thresholds as zero.
+// NormalizeOperationalAlerts fills thresholds missing from older system_config rows.
 func (c *RuntimeConfig) NormalizeOperationalAlerts() {
 	if c.AlertDiskFreePercent == 0 {
 		c.AlertDiskFreePercent = DefaultAlertDiskFreePercent

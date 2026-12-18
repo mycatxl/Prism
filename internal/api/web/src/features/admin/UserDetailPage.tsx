@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Check, Copy, Pause, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowLeft, Pause, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
+  AccessKeySecretDialog,
   ConfirmDrawer,
   ControlButton,
   ControlInput,
@@ -21,12 +22,12 @@ import { ToastContainer } from "../../components/control-plane";
 import { useToast } from "../../hooks/useToast";
 import { useI18n } from "../../i18n";
 import { getCurrentLocale, isEnglishLocale } from "../../i18n/locale";
-import { copyToClipboard } from "../../lib/clipboard";
 import { formatBytes } from "../../lib/bytes";
 import { useNow } from "../../lib/clock";
 import { formatApiErrorMessage } from "../../lib/error-message";
 import { formatMicro, parseAmountToMicro } from "../../lib/money";
-import { formatGoDuration } from "../../lib/time";
+import { MAX_DURATION_DAYS, parseIntegerInput } from "../../lib/numbers";
+import { formatNanosecondDateTime as formatNsTime, formatGoDuration } from "../../lib/time";
 import { opsPaths } from "../../lib/paths";
 import {
   adjustUserBalance,
@@ -50,20 +51,6 @@ const SUBSCRIPTION_WARN_MS = 48 * 3_600_000;
 type SubscriptionView = NonNullable<AdminUserDetail["subscription"]>;
 type UsageDay = AdminUserDetail["usage_daily"][number];
 
-function formatNsTime(ns?: number | null): string {
-  if (!ns || ns <= 0) return "-";
-  const date = new Date(Math.round(ns / NANOS_PER_MILLI));
-  if (Number.isNaN(date.getTime())) return "-";
-  return new Intl.DateTimeFormat(isEnglishLocale(getCurrentLocale()) ? "en-US" : "zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(date);
-}
-
 function formatNsDate(ns?: number | null): string {
   if (!ns || ns <= 0) return "-";
   const date = new Date(Math.round(ns / NANOS_PER_MILLI));
@@ -86,7 +73,8 @@ function statusLabel(status: string, t: (value: string, values?: Record<string, 
     case "active": return t("正常");
     case "disabled": return t("已停用");
     case "expired": return t("已过期");
-    case "paused": return t("已暂停");
+    case "paused":
+    case "suspended": return t("已暂停");
     default: return status || t("未知");
   }
 }
@@ -240,8 +228,12 @@ function AdminActionsSurface({ user, onRoleChange, rolePending, onBalance, onPas
 }
 
 export function UserDetailPage() {
-  const { t } = useI18n();
   const { userId = "" } = useParams<{ userId: string }>();
+  return <UserDetailContent key={userId} userId={userId} />;
+}
+
+function UserDetailContent({ userId }: { userId: string }) {
+  const { t } = useI18n();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { toasts, showToast, dismissToast } = useToast();
@@ -283,14 +275,14 @@ export function UserDetailPage() {
       {userQuery.isError && !user ? <EmptyWorkState title={t("用户详情读取失败")} detail={formatApiErrorMessage(userQuery.error, t)} action={<ControlButton variant="secondary" size="sm" onPress={() => void userQuery.refetch()}>{t("重试")}</ControlButton>} /> : null}
       {userQuery.isLoading && !user ? <div className="workspace-register-state"><span className="workspace-spinner" aria-hidden />{t("正在加载用户详情")}</div> : null}
       {user ? <div className="workspace-detail-grid">
-        <div className="workspace-stack"><UserSummary user={user} balance={balanceQuery}/><SubscriptionSurface user={user} onAssign={() => setAssignOpen(true)} onExtend={() => setExtendOpen(true)} onToggle={() => { if (user.subscription) subscriptionMutation.mutate({ id: user.subscription.id, status: user.subscription.status === "active" ? "disabled" : "active" }); }} pending={subscriptionMutation.isPending}/><KeysSurface keys={keysQuery.data?.items ?? user.keys} onCreate={() => setCreateKeyOpen(true)} onDelete={setDeleteKey}/><UsageSurface days={usageQuery.data?.items ?? user.usage_daily}/><WorkspaceCard eyebrow="Customer / ledger" title={t("余额流水")} meta={balanceQuery.isSuccess ? `${formatMicro(balanceQuery.data.balance_micro)} USDT` : "—"}><BalanceLedger userId={userId}/></WorkspaceCard></div>
+        <div className="workspace-stack"><UserSummary user={user} balance={balanceQuery}/><SubscriptionSurface user={user} onAssign={() => setAssignOpen(true)} onExtend={() => setExtendOpen(true)} onToggle={() => { if (user.subscription) subscriptionMutation.mutate({ id: user.subscription.id, status: user.subscription.status === "active" ? "suspended" : "active" }); }} pending={subscriptionMutation.isPending}/><KeysSurface keys={keysQuery.data?.items ?? user.keys} onCreate={() => setCreateKeyOpen(true)} onDelete={setDeleteKey}/><UsageSurface days={usageQuery.data?.items ?? user.usage_daily}/><WorkspaceCard eyebrow="Customer / ledger" title={t("余额流水")} meta={balanceQuery.isSuccess ? `${formatMicro(balanceQuery.data.balance_micro)} USDT` : "—"}><BalanceLedger userId={userId}/></WorkspaceCard></div>
         <div className="workspace-stack"><AttributesSurface user={user}/><AdminActionsSurface user={user} onRoleChange={(role) => roleMutation.mutate(role)} rolePending={roleMutation.isPending} onBalance={() => setBalanceOpen(true)} onPassword={() => setResetOpen(true)} onStatus={() => setStatusTargetOpen(true)} statusPending={statusMutation.isPending}/></div>
       </div> : null}
 
       <AssignPlanDrawer open={assignOpen} onOpenChange={setAssignOpen} userId={userId} currentSub={user?.subscription} plans={plansQuery.data?.items ?? []} onSuccess={() => { setAssignOpen(false); showToast("success", t("套餐已成功分配")); invalidateUser(); }}/>
       <ExtendSubscriptionDrawer open={extendOpen} onOpenChange={setExtendOpen} subscriptionId={user?.subscription?.id ?? ""} onSuccess={() => { setExtendOpen(false); showToast("success", t("订阅续期成功")); invalidateUser(); }}/>
       <CreateKeyDrawer open={createKeyOpen} onOpenChange={setCreateKeyOpen} userId={userId} onCreated={(result) => { setCreateKeyOpen(false); setSecret(result); invalidateUser(); }}/>
-      <SecretDrawer data={secret} onClose={() => setSecret(null)}/>
+      <AccessKeySecretDialog key={secret?.key.id ?? "secret"} credential={secret?.credential ?? ""} onClose={() => setSecret(null)}/>
       <ResetPasswordDrawer open={resetOpen} onOpenChange={setResetOpen} userId={userId} onSuccess={() => { setResetOpen(false); showToast("success", t("用户密码已重置")); }}/>
       <AdjustBalanceDrawer open={balanceOpen} onOpenChange={setBalanceOpen} userId={userId} onSuccess={() => { setBalanceOpen(false); showToast("success", t("余额已调整")); invalidateUser(); }}/>
       <ConfirmDrawer open={Boolean(deleteKey)} onOpenChange={(open) => { if (!open) setDeleteKey(null); }} title={t("确认删除访问密钥")} eyebrow={t("Destructive action")} message={t("确定要删除密钥 {{name}} 吗？删除后使用该密钥的客户端将立即无法访问。", { name: deleteKey?.name ?? "" })} cancelLabel={t("取消")} confirmLabel={t("确认删除")} loading={deleteKeyMutation.isPending} onConfirm={() => { if (deleteKey) deleteKeyMutation.mutate(deleteKey.id); }}/>
@@ -304,18 +296,23 @@ function AssignPlanDrawer({ open, onOpenChange, userId, currentSub, plans, onSuc
   const [planId, setPlanId] = useState("");
   const [days, setDays] = useState("30");
   const [error, setError] = useState("");
-  const mutation = useMutation({ mutationFn: () => currentSub ? updateSubscription(currentSub.id, { plan_id: planId || plans[0]?.id || "", duration_days: Number(days) || 30 }) : createSubscription({ user_id: userId, plan_id: planId || plans[0]?.id || "", duration_days: Number(days) || 30 }), onSuccess: () => { setPlanId(""); setDays("30"); setError(""); onSuccess(); }, onError: (err) => setError(formatApiErrorMessage(err, t)) });
-  const effectivePlanId = planId || plans[0]?.id || "";
-  return <InspectorDrawer open={open} onOpenChange={onOpenChange} title={currentSub ? t("更换套餐") : t("分配套餐")} eyebrow="Customer / plan" footer={<div className="workspace-drawer-actions"><ControlButton variant="ghost" size="sm" onPress={() => onOpenChange(false)}>{t("取消")}</ControlButton><ControlButton variant="primary" size="sm" type="submit" form="assign-plan-form" loading={mutation.isPending}>{t("确定")}</ControlButton></div>}>
-    <form id="assign-plan-form" className="workspace-form-stack" onSubmit={(event) => { event.preventDefault(); if (!effectivePlanId) { setError(t("请选择套餐")); return; } setError(""); mutation.mutate(); }}>
+  const activePlans = plans.filter((plan) => plan.status === "active");
+  const mutation = useMutation({ mutationFn: () => {
+    if (!activePlans.some((plan) => plan.id === planId)) throw new Error(t("请选择套餐"));
+    const duration = parseIntegerInput(days, 1, MAX_DURATION_DAYS);
+    if (duration === null) throw new Error(t("有效天数必须为 1–36500 的整数。"));
+    return createSubscription({ user_id: userId, plan_id: planId, duration_days: duration });
+  }, onSuccess: () => { setPlanId(""); setDays("30"); setError(""); onSuccess(); }, onError: (err) => setError(formatApiErrorMessage(err, t)) });
+  return <InspectorDrawer open={open} dismissible={!mutation.isPending} onOpenChange={onOpenChange} title={currentSub ? t("更换套餐") : t("分配套餐")} eyebrow="Customer / plan" footer={<div className="workspace-drawer-actions"><ControlButton variant="ghost" size="sm" onPress={() => onOpenChange(false)} isDisabled={mutation.isPending}>{t("取消")}</ControlButton><ControlButton variant="primary" size="sm" type="submit" form="assign-plan-form" loading={mutation.isPending}>{t("确定")}</ControlButton></div>}>
+    <form id="assign-plan-form" className="workspace-form-stack" onSubmit={(event) => { event.preventDefault(); if (mutation.isPending) return; if (!planId) { setError(t("请选择套餐")); return; } setError(""); mutation.mutate(); }}>
       {error ? <p className="workspace-form-error">{error}</p> : null}
       <ControlSelect
         label={t("选择套餐")}
-        items={[{ id: "", label: t("请选择套餐") }, ...plans.map((plan) => ({ id: plan.id, label: `${plan.name} (${plan.period})` }))]}
-        selectedKey={effectivePlanId}
+        items={[{ id: "", label: t("请选择套餐") }, ...activePlans.map((plan) => ({ id: plan.id, label: `${plan.name} (${plan.period})${plan.is_hidden ? ` · ${t("隐藏")}` : ""}` }))]}
+        selectedKey={planId}
         onSelectionChange={(key) => setPlanId(key ?? "")}
       />
-      <ControlInput label={t("有效天数")} type="number" min="1" value={days} onChange={(event) => setDays(event.target.value)}/>
+      <ControlInput label={t("有效天数")} type="number" min="1" max={MAX_DURATION_DAYS} value={days} onChange={(event) => setDays(event.target.value)}/>
     </form>
   </InspectorDrawer>;
 }
@@ -324,10 +321,14 @@ function ExtendSubscriptionDrawer({ open, onOpenChange, subscriptionId, onSucces
   const { t } = useI18n();
   const [days, setDays] = useState("30");
   const [error, setError] = useState("");
-  const mutation = useMutation({ mutationFn: () => updateSubscription(subscriptionId, { extend_days: Number(days) || 30 }), onSuccess: () => { setDays("30"); setError(""); onSuccess(); }, onError: (err) => setError(formatApiErrorMessage(err, t)) });
-  return <InspectorDrawer open={open} onOpenChange={onOpenChange} title={t("续期套餐")} eyebrow="Customer / subscription" footer={<div className="workspace-drawer-actions"><ControlButton variant="ghost" size="sm" onPress={() => onOpenChange(false)}>{t("取消")}</ControlButton><ControlButton variant="primary" size="sm" type="submit" form="extend-subscription-form" loading={mutation.isPending}>{t("确定续期")}</ControlButton></div>}>
-    <form id="extend-subscription-form" className="workspace-form-stack" onSubmit={(event) => { event.preventDefault(); setError(""); mutation.mutate(); }}>
-      {error ? <p className="workspace-form-error">{error}</p> : null}<ControlInput label={t("延长天数")} type="number" min="1" value={days} onChange={(event) => setDays(event.target.value)}/>
+  const mutation = useMutation({ mutationFn: () => {
+    const duration = parseIntegerInput(days, 1, MAX_DURATION_DAYS);
+    if (duration === null) throw new Error(t("有效天数必须为 1–36500 的整数。"));
+    return updateSubscription(subscriptionId, { extend_days: duration });
+  }, onSuccess: () => { setDays("30"); setError(""); onSuccess(); }, onError: (err) => setError(formatApiErrorMessage(err, t)) });
+  return <InspectorDrawer open={open} dismissible={!mutation.isPending} onOpenChange={onOpenChange} title={t("续期套餐")} eyebrow="Customer / subscription" footer={<div className="workspace-drawer-actions"><ControlButton variant="ghost" size="sm" onPress={() => onOpenChange(false)} isDisabled={mutation.isPending}>{t("取消")}</ControlButton><ControlButton variant="primary" size="sm" type="submit" form="extend-subscription-form" loading={mutation.isPending}>{t("确定续期")}</ControlButton></div>}>
+    <form id="extend-subscription-form" className="workspace-form-stack" onSubmit={(event) => { event.preventDefault(); if (mutation.isPending) return; setError(""); mutation.mutate(); }}>
+      {error ? <p className="workspace-form-error">{error}</p> : null}<ControlInput label={t("延长天数")} type="number" min="1" max={MAX_DURATION_DAYS} value={days} onChange={(event) => setDays(event.target.value)}/>
     </form>
   </InspectorDrawer>;
 }
@@ -339,25 +340,21 @@ function CreateKeyDrawer({ open, onOpenChange, userId, onCreated }: { open: bool
   const [allowlist, setAllowlist] = useState("");
   const [expires, setExpires] = useState("");
   const [error, setError] = useState("");
-  const mutation = useMutation({ mutationFn: () => createUserKey(userId, { name: name.trim(), platforms: platforms.split(",").map((value) => value.trim()).filter(Boolean), ip_allowlist: allowlist.split(",").map((value) => value.trim()).filter(Boolean), expires_in_days: expires ? Number(expires) : undefined }), onSuccess: (result) => { setName(""); setPlatforms(""); setAllowlist(""); setExpires(""); setError(""); onCreated(result); }, onError: (err) => setError(formatApiErrorMessage(err, t)) });
-  return <InspectorDrawer open={open} onOpenChange={onOpenChange} title={t("新建访问密钥")} eyebrow="Sensitive operation" footer={<div className="workspace-drawer-actions"><ControlButton variant="ghost" size="sm" onPress={() => onOpenChange(false)}>{t("取消")}</ControlButton><ControlButton variant="primary" size="sm" type="submit" form="create-admin-key-form" loading={mutation.isPending}>{t("生成密钥")}</ControlButton></div>}>
-    <form id="create-admin-key-form" className="workspace-form-stack" onSubmit={(event) => { event.preventDefault(); if (!name.trim()) { setError(t("密钥名称不能为空")); return; } setError(""); mutation.mutate(); }}>
+  const resetForm = () => { setName(""); setPlatforms(""); setAllowlist(""); setExpires(""); setError(""); };
+  const mutation = useMutation({ gcTime: 0, mutationFn: () => {
+    const duration = expires.trim() ? parseIntegerInput(expires, 1, MAX_DURATION_DAYS) : undefined;
+    if (duration === null) throw new Error(t("有效天数必须为 1–36500 的整数。"));
+    return createUserKey(userId, { name: name.trim(), platforms: platforms.split(",").map((value) => value.trim()).filter(Boolean), ip_allowlist: allowlist.split(",").map((value) => value.trim()).filter(Boolean), expires_in_days: duration });
+  }, onSuccess: (result) => { resetForm(); onCreated(result); mutation.reset(); }, onError: (err) => setError(formatApiErrorMessage(err, t)) });
+  const changeOpen = (next: boolean) => { if (!next) { resetForm(); mutation.reset(); } onOpenChange(next); };
+  return <InspectorDrawer open={open} dismissible={!mutation.isPending} onOpenChange={changeOpen} title={t("新建访问密钥")} eyebrow="Sensitive operation" footer={<div className="workspace-drawer-actions"><ControlButton variant="ghost" size="sm" onPress={() => changeOpen(false)} isDisabled={mutation.isPending}>{t("取消")}</ControlButton><ControlButton variant="primary" size="sm" type="submit" form="create-admin-key-form" loading={mutation.isPending}>{t("生成密钥")}</ControlButton></div>}>
+    <form id="create-admin-key-form" className="workspace-form-stack" onSubmit={(event) => { event.preventDefault(); if (mutation.isPending) return; if (!name.trim()) { setError(t("密钥名称不能为空")); return; } setError(""); mutation.mutate(); }}>
       {error ? <p className="workspace-form-error">{error}</p> : null}
       <ControlInput label={t("密钥名称")} value={name} onChange={(event) => setName(event.target.value)} placeholder={t("例如: 生产环境客户端")}/>
       <ControlInput label={t("平台限制") } hint={t("留空不限制，多个值用逗号分隔。")} value={platforms} onChange={(event) => setPlatforms(event.target.value)}/>
       <ControlInput label={t("IP 白名单")} hint={t("留空不限制，多个值用逗号分隔。")} value={allowlist} onChange={(event) => setAllowlist(event.target.value)}/>
-      <ControlInput label={t("有效天数")} hint={t("留空则永不过期")} type="number" min="1" value={expires} onChange={(event) => setExpires(event.target.value)}/>
+      <ControlInput label={t("有效天数")} hint={t("留空则永不过期")} type="number" min="1" max={MAX_DURATION_DAYS} value={expires} onChange={(event) => setExpires(event.target.value)}/>
     </form>
-  </InspectorDrawer>;
-}
-
-function SecretDrawer({ data, onClose }: { data: AdminCreateKeyResponse | null; onClose: () => void }) {
-  const { t } = useI18n();
-  const [copied, setCopied] = useState(false);
-  const [error, setError] = useState("");
-  const copy = () => { if (!data?.credential) return; void copyToClipboard(data.credential).then((ok) => { if (!ok) { setError(t("复制失败，请手动选择复制")); setCopied(false); return; } setError(""); setCopied(true); window.setTimeout(() => setCopied(false), 1800); }); };
-  return <InspectorDrawer open={Boolean(data)} onOpenChange={(open) => { if (!open) onClose(); }} title={t("密钥凭据已生成")} eyebrow="One-time secret" footer={<div className="workspace-drawer-actions"><ControlButton variant="primary" size="sm" onPress={onClose}>{t("我已保存，关闭")}</ControlButton></div>}>
-    <div className="workspace-form-stack">{data ? <><p className="workspace-notice workspace-notice--warn">{t("请立即复制并妥善保管此凭据！出于安全考虑，该密钥将不再向任何人展示。")}</p><ControlInput label={t("明文访问凭据")} readOnly value={data.credential}/><div className="workspace-drawer-actions"><ControlButton variant="secondary" size="sm" onPress={copy}>{copied ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}{copied ? t("已复制") : t("复制")}</ControlButton></div>{error ? <p className="workspace-form-error">{error}</p> : null}</> : null}</div>
   </InspectorDrawer>;
 }
 

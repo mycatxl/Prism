@@ -22,15 +22,8 @@ export type IntelCheck = {
   enabled_override: boolean;
 };
 
-/** The outcome values a check result can carry (node_checks.outcome). */
-export const INTEL_CHECK_OUTCOMES = [
-  "available",
-  "blocked",
-  "region_limited",
-  "captcha",
-  "error",
-  "unknown",
-] as const;
+/** The only service outcome exposed as an unlock result or filter. */
+export const INTEL_CHECK_OUTCOMES = ["available"] as const;
 
 export type IntelCheckOutcome = (typeof INTEL_CHECK_OUTCOMES)[number];
 

@@ -86,6 +86,8 @@ func (s *ControlPlaneService) AssignSubscription(userID, planID string, duration
 	if s == nil || s.Engine == nil {
 		return SubscriptionView{}, internal("no state engine", nil)
 	}
+	s.planWriteMu.Lock()
+	defer s.planWriteMu.Unlock()
 	if durationDays < 0 {
 		return SubscriptionView{}, invalidArg("duration_days: must not be negative")
 	}
@@ -125,12 +127,6 @@ func (s *ControlPlaneService) AssignSubscription(userID, planID string, duration
 		return SubscriptionView{}, internal("generate subscription id", err)
 	}
 
-	periodTransition := s.Usage.BeginUserPeriodTransition(userID)
-	if err := s.expireActiveSubscriptions(userID, nowNs); err != nil {
-		periodTransition.Cancel()
-		return SubscriptionView{}, err
-	}
-
 	row := model.UserSubscription{
 		ID:               id,
 		UserID:           userID,
@@ -142,13 +138,11 @@ func (s *ControlPlaneService) AssignSubscription(userID, planID string, duration
 		PeriodUsedBytes:  0,
 		Status:           model.SubscriptionStatusActive,
 	}
-	if err := s.Engine.UpsertUserSubscription(row); err != nil {
-		// The insert itself can lose the race the unique index guards: a
-		// concurrent assign that slips in behind the expire above trips
-		// ux_user_subscriptions_active, and that is a conflict to report, not a
-		// server fault.
+
+	periodTransition := s.Usage.BeginUserPeriodTransition(userID)
+	if err := s.Engine.ReplaceActiveUserSubscription(row); err != nil {
 		periodTransition.Cancel()
-		return SubscriptionView{}, mapSubscriptionWriteError("write subscription", err)
+		return SubscriptionView{}, mapSubscriptionWriteError("replace subscription", err)
 	}
 	// The running aggregate belongs to the subscription that just ended, the
 	// same way it does after a purchase: the new row starts at zero bytes on
@@ -237,6 +231,8 @@ func (s *ControlPlaneService) UpdateTenantSubscription(id string, patchJSON json
 	if s == nil || s.Engine == nil {
 		return SubscriptionView{}, internal("no state engine", nil)
 	}
+	s.planWriteMu.Lock()
+	defer s.planWriteMu.Unlock()
 	patch, svcErr := parseMergePatch(patchJSON)
 	if svcErr != nil {
 		return SubscriptionView{}, svcErr
@@ -348,6 +344,8 @@ func (s *ControlPlaneService) DeleteTenantSubscription(id string) error {
 	if s == nil || s.Engine == nil {
 		return internal("no state engine", nil)
 	}
+	s.planWriteMu.Lock()
+	defer s.planWriteMu.Unlock()
 	row, err := s.Engine.GetUserSubscription(id)
 	if err != nil {
 		return mapSubscriptionLookupError(err)
@@ -356,25 +354,6 @@ func (s *ControlPlaneService) DeleteTenantSubscription(id string) error {
 		return mapSubscriptionWriteError("revoke subscription", err)
 	}
 	return s.republishUserKeys(row.UserID)
-}
-
-// expireActiveSubscriptions ends whatever the user has running now.
-func (s *ControlPlaneService) expireActiveSubscriptions(userID string, nowNs int64) error {
-	rows, err := s.Engine.ListUserSubscriptions()
-	if err != nil {
-		return internal("list subscriptions", err)
-	}
-	for _, row := range rows {
-		if row.UserID != userID || row.Status != model.SubscriptionStatusActive {
-			continue
-		}
-		updated := row
-		updated.Status = model.SubscriptionStatusExpired
-		if err := s.Engine.UpdateUserSubscriptionTerms(updated, row); err != nil {
-			return mapSubscriptionWriteError("expire previous subscription", err)
-		}
-	}
-	return nil
 }
 
 // subscriptionViews resolves the names a subscription row does not carry.

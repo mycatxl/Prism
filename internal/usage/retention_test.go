@@ -453,10 +453,8 @@ func TestRetention_LogsOnlyWhenSomethingChanged(t *testing.T) {
 	}
 
 	// Nothing to do: no log line.
-	quiet := &Retention{Store: &fakeStore{}, Logf: logf, Interval: time.Millisecond}
-	stop := quiet.Start()
-	time.Sleep(10 * time.Millisecond)
-	stop()
+	quiet := &Retention{Store: &fakeStore{}, Logf: logf}
+	quiet.runPass()
 
 	mu.Lock()
 	quietMessages := len(messages)
@@ -470,17 +468,14 @@ func TestRetention_LogsOnlyWhenSomethingChanged(t *testing.T) {
 		Store: &fakeStore{
 			hourlyRows: []model.UsageRow{{KeyID: "k-1", TSNs: 0}},
 		},
-		Logf:     logf,
-		Interval: time.Millisecond,
+		Logf: logf,
 	}
-	stop = busy.Start()
-	time.Sleep(10 * time.Millisecond)
-	stop()
+	busy.runPass()
 
 	mu.Lock()
 	busyMessages := len(messages)
 	mu.Unlock()
-	if busyMessages == 0 {
-		t.Error("a pass that summarized rows must log")
+	if busyMessages != 1 {
+		t.Errorf("a pass that summarized rows must log once, got %d messages", busyMessages)
 	}
 }

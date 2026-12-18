@@ -28,6 +28,9 @@ import { registerPanelWorkflowChecks } from "../tests/panel-workflows.mjs";
 import { registerPanelSurfaceChecks } from "../tests/panel-surfaces.mjs";
 import { registerPanelTaskChecks } from "../tests/panel-tasks.mjs";
 import { registerEngineeringChecks } from "../tests/engineering-ui.mjs";
+import { registerRoundOneAuditChecks } from "../tests/audit-round1.mjs";
+import { registerDialogScrollChecks } from "../tests/dialog-scroll-stability.mjs";
+import { registerCredentialCleanupChecks } from "../tests/strict-mode-credential-cleanup.mjs";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -758,8 +761,14 @@ check("shared Radix overlays open, close and restore focus", async ({ origin, pa
     await healthSelect.click();
     const listbox = page.locator('[role="listbox"]:visible').last();
     await listbox.waitFor({ state: "visible", timeout: 5000 });
-    const options = await listbox.getByRole("option").allTextContents();
-    assert(options.some((text) => text.trim() === "健康"), "the health Select must render its options");
+    const options = (await listbox.getByRole("option").allTextContents()).map((text) => text.trim());
+    const facets = await (await context.request.get(origin + "/api/v1/platforms/node-facets")).json();
+    const healthLabels = { disabled: "禁用", error: "危急", circuit_open: "降级", healthy: "健康" };
+    const expectedOptions = [
+      ...(facets.total_nodes > 0 ? [`全部（${facets.total_nodes}）`] : []),
+      ...facets.health_statuses.map(({ id, count }) => `${healthLabels[id] ?? id}（${count}）`),
+    ];
+    assert.deepEqual(options, expectedOptions, "the health Select must exactly reflect the live node facets");
     await page.keyboard.press("Escape");
     assert.equal(await healthSelect.getAttribute("aria-expanded"), "false", "Escape must close the Select");
     await listbox.waitFor({ state: "hidden", timeout: 3000 });
@@ -1214,7 +1223,7 @@ check("deposit amount validation exposes format and range errors before sending 
 check("dynamic payment gateways save live settings without returning secrets", async ({ origin, page, context, errors }) => {
   const configURL = origin + "/api/v1/system/config";
   const original = await (await context.request.get(configURL)).json();
-  const keys = ["ldc_enabled", "ldc_pid", "ldc_key", "ldc_rate", "tron_deposit_enabled", "tron_address", "tron_api_key", "tron_trx_enabled", "tron_trx_ratio"];
+  const keys = ["ldc_enabled", "ldc_pid", "ldc_key", "ldc_rate", "tron_deposit_enabled", "tron_address", "tron_api_key", "tron_trx_enabled", "tron_trx_ratio", "tron_trx_rate_source"];
   try {
     errors.reset("payment settings");
     await page.goto(origin + ui(recordPath(opsPaths, "config")) + "?category=payments");
@@ -1243,6 +1252,7 @@ check("dynamic payment gateways save live settings without returning secrets", a
     assert.equal(await rateInput.inputValue(), "0.0000001", "small rates must reload as editable decimal text");
     await rateInput.fill("0.25");
     await page.getByRole("tab", { name: "TRON (USDT & TRX)", exact: true }).click();
+    await page.getByRole("tab", { name: "固定价", exact: true }).click();
     await page.getByLabel("TRON 收款地址", { exact: true }).fill("TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE");
     await page.getByLabel("TronGrid API Key", { exact: true }).fill("ui-private-grid");
     await page.getByLabel("每 TRX 兑换余额", { exact: true }).fill("0.125");
@@ -1304,7 +1314,7 @@ check("TRX deposit retains its address, QR, rate and refreshed paid state", asyn
   const infoRoute = /\/api\/v1\/me\/deposit(?:\?|$)/;
   const intentsRoute = /\/api\/v1\/me\/deposits(?:\?|$)/;
   const now = Date.now();
-  const info = { enabled: true, trx_enabled: true, trx_ratio: 0.125, address: "TCurrentWallet", contract: "contract", min_micro: 1000000, max_micro: 100000000000, window_secs: 900 };
+  const info = { enabled: true, trx_enabled: true, trx_ratio: 0.125, trx_rate_source: "market", trx_rate_valid_until_ns: (now + 3600000) * 1e6, address: "TCurrentWallet", contract: "contract", min_micro: 1000000, max_micro: 100000000000, window_secs: 900 };
   let intent = { id: "trx-ui-order", currency: "trx", amount_micro: 50000123, credit_micro: 6250015, rate: 0.125, address: "TOriginalOrderWallet", contract: "", status: "pending", tx_id: "", created_at_ns: now * 1e6, expires_at_ns: (now + 900000) * 1e6, hold_until_ns: (now + 1800000) * 1e6, paid_at_ns: 0 };
   let submitted;
   await page.route(infoRoute, (route) => route.fulfill({ json: info }));
@@ -2211,6 +2221,9 @@ registerEngineeringChecks(check);
 registerPanelWorkflowChecks(check);
 registerPanelSurfaceChecks(check);
 registerPanelTaskChecks(check);
+registerRoundOneAuditChecks(check);
+registerDialogScrollChecks(check);
+registerCredentialCleanupChecks(check);
 
 const root = await mkdtemp(join(tmpdir(), "prism-live-test-"));
 const adminPassword = randomBytes(24).toString("hex");
@@ -2254,6 +2267,7 @@ try {
     : null;
   const selectedChecks = filter ? checks.filter(({ name }) => filter.test(name)) : checks;
   if (selectedChecks.length === 0) throw new Error("PRISM_UI_CHECK_FILTER matched no browser checks");
+  console.log(`CHECKS ${selectedChecks.length} (${filter ? "filtered" : "complete"})`);
   for (const { name, run } of selectedChecks) {
     console.log(`RUN   ${name}`);
     const startedAt = performance.now();
@@ -2261,7 +2275,9 @@ try {
       await run(fixture);
       results.push({ name, ok: true });
     } catch (error) {
-      results.push({ name, ok: false, message: error?.message ?? String(error) });
+      const message = (error?.message ?? String(error)).replace(/pk_[0-9a-f]{32}_[0-9a-f]{64}/gi, "[REDACTED]");
+      results.push({ name, ok: false, message });
+      console.error("DETAIL " + message);
     }
     console.log(`${results.at(-1).ok ? "PASS" : "FAIL"}  ${name} (${Math.round(performance.now() - startedAt)} ms)`);
   }

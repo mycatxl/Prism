@@ -18,3 +18,5 @@ docs
 *.db
 *.db-shm
 *.db-wal
+preview_data/
+notes/

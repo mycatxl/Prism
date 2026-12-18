@@ -110,7 +110,7 @@ func (s *ControlPlaneService) nodeIntel(entry *node.NodeEntry, now time.Time) (o
 	if entry == nil {
 		return out
 	}
-	out.Checks = s.nodeIntelChecks(entry.Hash, now)
+	out.Checks = s.nodeIntelChecksWithEntry(entry.Hash, now, entry)
 	ip := entry.GetEgressIP()
 	if !ip.IsValid() {
 		return out
@@ -153,7 +153,7 @@ func (s *ControlPlaneService) nodeIntel(entry *node.NodeEntry, now time.Time) (o
 		out.AssessedAtNs = lite.ComputedAt
 		out.AssessedAt = time.Unix(0, lite.ComputedAt).UTC().Format(time.RFC3339Nano)
 	}
-	out.Checks = s.nodeIntelChecks(entry.Hash, now)
+	out.Checks = s.nodeIntelChecksWithEntry(entry.Hash, now, entry)
 	return out
 }
 
@@ -173,29 +173,55 @@ func intelState(lite intel.AssessmentLite, now time.Time) string {
 	}
 }
 
-// nodeIntelChecks projects the node's check results. Expired results are never
-// reported and never match a filter: an outdated outcome is not an answer.
-func (s *ControlPlaneService) nodeIntelChecks(hash node.Hash, now time.Time) map[string]string {
+func (s *ControlPlaneService) currentCheckVersions() map[string]int {
+	if s != nil && s.Intel != nil {
+		if engine := s.Intel.CheckEngine(); engine != nil {
+			return engine.CheckVersionsSnapshot()
+		}
+	}
+	return map[string]int{}
+}
+
+// currentNodeChecksVisible returns unlocks only after engine rule metadata has
+// been synchronized into the snapshot used by routing admission.
+func (s *ControlPlaneService) currentNodeChecksVisible(hash node.Hash, entry *node.NodeEntry, now time.Time) map[string]string {
+	out := map[string]string{}
+	snap := s.intelProjection()
+	if snap == nil || entry == nil || !entry.GetEgressIP().IsValid() {
+		return out
+	}
+	versions := s.currentCheckVersions()
+	if !snap.CheckRuleVersionsCurrent(versions) {
+		return out
+	}
+	checks := snap.CurrentNodeChecks(hash.Hex(), entry.GetEgressIP(), versions, now)
+	for id, lite := range checks {
+		out[id] = intel.OutcomeName(lite.Outcome)
+	}
+	return out
+}
+
+func (s *ControlPlaneService) nodeIntelChecksWithEntry(hash node.Hash, now time.Time, entry *node.NodeEntry) map[string]string {
 	out := map[string]string{}
 	snap := s.intelProjection()
 	if snap == nil {
 		return out
 	}
-	outcomes := snap.NodeCheckOutcomes(hash.Hex())
-	if len(outcomes) == 0 {
-		return out
+	if entry == nil {
+		var ok bool
+		entry, ok = s.Pool.GetEntry(hash)
+		if !ok {
+			return out
+		}
 	}
-	ids := make([]string, 0, len(outcomes))
-	for id := range outcomes {
+	checks := s.currentNodeChecksVisible(hash, entry, now)
+	ids := make([]string, 0, len(checks))
+	for id := range checks {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 	for _, id := range ids {
-		outcome := outcomes[id]
-		if !outcome.Valid(now.UnixNano()) {
-			continue
-		}
-		out[id] = intel.OutcomeName(outcome.Outcome)
+		out[id] = checks[id]
 		if len(out) >= maxNodeIntelChecks {
 			break
 		}
@@ -263,7 +289,10 @@ func (s *ControlPlaneService) FillNodeIntelEgress(ctx context.Context, nodes []N
 		current := nodes[i].Intel.currentIP
 		// A stored observation may lag the live probe; it must not replace the
 		// address used to select the current score.
-		if current != "" && current != row.IPv4 && current != row.IPv6 {
+		if current == "" {
+			continue
+		}
+		if current != row.IPv4 && current != row.IPv6 {
 			nodes[i].Intel.currentExitChanged = true
 			continue
 		}
@@ -279,6 +308,10 @@ func (s *ControlPlaneService) FillNodeIntelEgress(ctx context.Context, nodes []N
 
 // hasIntelFilters reports whether any intel filter is set.
 func hasIntelFilters(filters NodeFilters) bool {
+	return hasIntelAssessmentFilters(filters) || len(filters.Checks) > 0
+}
+
+func hasIntelAssessmentFilters(filters NodeFilters) bool {
 	return filters.PurityState != nil || filters.PurityReason != nil || filters.PurityMin != nil ||
 		filters.PurityMax != nil ||
 		len(filters.Verdicts) > 0 ||
@@ -286,9 +319,17 @@ func hasIntelFilters(filters NodeFilters) bool {
 		filters.Native != nil ||
 		filters.ASN != nil ||
 		filters.Country != nil ||
-		len(filters.Checks) > 0 ||
 		filters.IPType != nil ||
 		filters.PurityBand != nil
+}
+
+func nodeIntelChecksMatch(values map[string]string, checks []NodeCheckFilter) bool {
+	for _, check := range checks {
+		if check.Outcome != "available" || values[check.ID] != "available" {
+			return false
+		}
+	}
+	return true
 }
 
 // nodeIntelMatchesFilters applies the intel filters to one node's resolved
@@ -308,7 +349,7 @@ func (s *ControlPlaneService) nodeIntelMatchesFilters(intelView NodeIntel, filte
 	}
 	if intelView.State == IntelStateUnassessed {
 		filters.PurityState, filters.PurityReason = nil, nil
-		return !hasIntelFilters(filters)
+		return !hasIntelAssessmentFilters(filters) && nodeIntelChecksMatch(intelView.Checks, filters.Checks)
 	}
 	if filters.IPType != nil && intelView.IPType != *filters.IPType {
 		return false
@@ -346,13 +387,7 @@ func (s *ControlPlaneService) nodeIntelMatchesFilters(intelView NodeIntel, filte
 	if filters.Country != nil && !strings.EqualFold(intelView.Country, *filters.Country) {
 		return false
 	}
-	for _, check := range filters.Checks {
-		outcome, ok := intelView.Checks[check.ID]
-		if !ok || outcome != check.Outcome {
-			return false
-		}
-	}
-	return true
+	return nodeIntelChecksMatch(intelView.Checks, filters.Checks)
 }
 
 // intelConfidenceRank orders the confidence values; it mirrors the ranking

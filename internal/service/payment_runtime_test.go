@@ -59,7 +59,7 @@ func TestTRXAndUSDTSettleOriginalTermsAfterLiveRotation(t *testing.T) {
 	h := newPatchHarness(t)
 	cp := h.cp
 	now := time.Now().UnixNano()
-	patchPayments(t, cp, map[string]any{"tron_deposit_enabled": true, "tron_address": testUSDTAddress, "tron_trx_enabled": true, "tron_trx_ratio": 0.125, "tron_window_minutes": 7})
+	patchPayments(t, cp, map[string]any{"tron_deposit_enabled": true, "tron_address": testUSDTAddress, "tron_trx_enabled": true, "tron_trx_rate_source": "fixed", "tron_trx_ratio": 0.125, "tron_window_minutes": 7})
 	user := createDepositUser(t, cp, "dual-chain-user")
 	usdt, err := cp.SelfDeposit(user, 50_000_000, now, "usdt")
 	if err != nil {

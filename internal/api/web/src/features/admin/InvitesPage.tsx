@@ -21,7 +21,7 @@ import {
 import { ToastContainer } from "../../components/control-plane";
 import { useToast } from "../../hooks/useToast";
 import { useI18n } from "../../i18n";
-import { getCurrentLocale, isEnglishLocale } from "../../i18n/locale";
+import { formatNanosecondDateTime as formatNsTime } from "../../lib/time";
 import { copyToClipboard } from "../../lib/clipboard";
 import { formatApiErrorMessage } from "../../lib/error-message";
 import { adminPlansQueryKey, createInvite, deleteInvite, listInvites, listPlans } from "./api";
@@ -33,14 +33,6 @@ const PAGE_SIZE_OPTIONS = [20, 50, 100];
 const NANOS_PER_MILLI = 1_000_000;
 type InviteState = "usable" | "exhausted" | "expired" | "disabled";
 type InviteFilter = "all" | InviteState;
-
-function formatNsTime(ns?: number | null): string {
-  if (!ns || ns <= 0) return "-";
-  const date = new Date(Math.round(ns / NANOS_PER_MILLI));
-  if (Number.isNaN(date.getTime())) return "-";
-  const locale = isEnglishLocale(getCurrentLocale()) ? "en-US" : "zh-CN";
-  return new Intl.DateTimeFormat(locale, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(date);
-}
 
 function classifyInvite(invite: AdminInvite, nowNs: number): InviteState {
   if (invite.expires_at_ns > 0 && nowNs > invite.expires_at_ns) return "expired";

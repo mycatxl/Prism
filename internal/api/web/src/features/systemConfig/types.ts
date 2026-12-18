@@ -18,6 +18,7 @@ export type RuntimeConfig = {
   tron_usdt_contract: string;
   tron_trx_enabled: boolean;
   tron_trx_ratio: number;
+  tron_trx_rate_source: "market" | "fixed";
   tron_window_minutes: number;
 
   request_log_enabled: boolean;

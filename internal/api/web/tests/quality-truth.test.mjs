@@ -146,12 +146,16 @@ test("the actual list cell, detail headline and quality badge render the same sc
     assert.equal((gaps.match(/检测暂时不可用，请稍后重试/g) ?? []).length, 1);
     assert.match(gaps, /代理.*VPN.*Tor/);
     assert.doesNotMatch(gaps, /来源|供应商|provider|PROVIDER_|source-fixture|Repair provider/);
-    const node = {node_hash:"fixture-node", display_tag:"Tokyo Alpha", enabled:true, has_outbound:true, protocol:"http", tags:[{subscription_id:"private-source-id",subscription_name:"private-source-name",tag:"Tokyo Alpha"}], egress_ip:"203.0.113.1", failure_count:0, created_at:"2026-01-01T00:00:00Z", intel:{state:"valid",purity_score:60,purity_band:"excellent",confidence:"high",ip_type:"residential",country:"JP",city:"Tokyo",flags:[],checks:{gemini:"available"},facts:{purity:{state:"known",source_class:"vendor_claim",provider:"ippure",observed_at:"2026-01-01T00:00:00Z",valid_until:"2099-01-01T00:00:00Z"}}}};
+    const node = {node_hash:"fixture-node", display_tag:"Tokyo Alpha", enabled:true, has_outbound:true, protocol:"http", tags:[{subscription_id:"private-source-id",subscription_name:"private-source-name",tag:"Tokyo Alpha"}], egress_ip:"203.0.113.1", failure_count:0, created_at:"2026-01-01T00:00:00Z", intel:{state:"valid",purity_score:60,purity_band:"excellent",confidence:"high",ip_type:"residential",country:"JP",city:"Tokyo",flags:[],checks:{gemini:"available",claude:"blocked"},facts:{purity:{state:"known",source_class:"vendor_claim",provider:"ippure",observed_at:"2026-01-01T00:00:00Z",valid_until:"2099-01-01T00:00:00Z"}}}};
     for (const html of render.businessFacts(node)) {
       assert.doesNotMatch(html, /订阅来源|来源与标签|数据来源|技术来源|provider=|IPPure|private-source-(?:name|id)|fraudScore/);
     }
     assert.match(render.businessFacts(node)[0], /Tokyo Alpha/);
-    assert.match(render.businessFacts(node)[1], /网页可达（解锁未知）/);
+    const nodeIntel = render.businessFacts(node)[1];
+    assert.match(nodeIntel, /<dt[^>]*>服务可达<\/dt>.*<ul[^>]*aria-label="可达服务"[^>]*>.*<li[^>]*>Gemini<\/li>/s);
+    const services = nodeIntel.match(/<ul aria-label="可达服务"[^>]*>(.*?)<\/ul>/s)?.[1] ?? "";
+    assert.doesNotMatch(services, /claude|可访问|data-tone=/);
+    assert.doesNotMatch(render.businessFacts(node)[1], /网页可达（解锁未知）/);
     assert.match(render.businessFacts(node)[1], /检测于.*有效至/);
     const named = {node_hash:"0123456789abcdef",display_tag:"internal/vendor/Tokyo / Relay",tags:[{subscription_id:"fixture",subscription_name:"internal/vendor",tag:"Tokyo / Relay"}]};
     assert.equal(render.nodeName(named), "Tokyo / Relay");

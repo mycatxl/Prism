@@ -41,14 +41,14 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        VERSION: v0.5.0
+        VERSION: v0.6.0
     # Published by the release workflow on a v* tag. Remove the `build:` block to
     # use it, and pin the release you intend (`latest` follows the newest
     # non-prerelease release). Bump this line with every release you deploy: it
     # is the version an operator actually runs, so it must never lag the
-    # published tags. Git tag v0.5.0 produces image tag 0.5.0 (without `v`).
+    # published tags. Git tag v0.6.0 produces image tag 0.6.0 (without `v`).
     # Tags: https://github.com/mycatxl/Prism/pkgs/container/prism
-    image: ghcr.io/mycatxl/prism:0.5.0
+    image: ghcr.io/mycatxl/prism:0.6.0
     container_name: prism
     restart: unless-stopped
     environment:

@@ -1,6 +1,6 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Plus, RefreshCw, Search } from "lucide-react";
+import { ArrowRight, Plus, RefreshCw } from "lucide-react";
 import { useMemo } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
@@ -264,7 +264,6 @@ export function PlatformPage() {
           />
         </div>
         <div className="workspace-command__actions">
-          <Search size={14} aria-hidden className="workspace-platform-command__icon" />
           {hasActiveFilters ? <ControlButton variant="ghost" size="sm" onPress={clearFilters}>{t("清除筛选")}</ControlButton> : null}
         </div>
       </section>

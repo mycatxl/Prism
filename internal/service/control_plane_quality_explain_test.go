@@ -297,10 +297,13 @@ func TestExplainPlatformNode_QualityPolicyRules(t *testing.T) {
 		ValidUntil: now.Add(time.Hour).UnixNano(),
 		ComputedAt: now.Add(-2 * time.Hour).UnixNano(),
 	})
+	intelSvc.Snapshot().SetCheckVersions(map[string]int{"chatgpt": 1})
 	intelSvc.Snapshot().SetCheck(assessed.Hex(), "chatgpt", intel.OutcomeLite{
-		Outcome:    intel.OutcomeBlocked,
-		ValidUntil: now.Add(time.Hour).UnixNano(),
-		ObservedAt: now.UnixNano(),
+		Outcome:      intel.OutcomeBlocked,
+		CheckVersion: 1,
+		EgressIP:     "203.0.113.10",
+		ValidUntil:   now.Add(time.Hour).UnixNano(),
+		ObservedAt:   now.UnixNano(),
 	})
 
 	rules := explainRules(t, cp, plat.ID, assessed)

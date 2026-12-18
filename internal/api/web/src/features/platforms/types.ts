@@ -67,6 +67,12 @@ export type PlatformQualityPolicy = {
   exclude_high_risk?: boolean;
 };
 
+/** The inline scope and quality gates sent to the backend preview endpoint. */
+export type PlatformScopePreviewInput = {
+  platform_spec: PlatformScopeSpec;
+  quality_policy?: PlatformQualityPolicy;
+};
+
 export type PlatformCreateInput = {
   name: string;
   sticky_ttl?: string;
@@ -97,6 +103,16 @@ export type PlatformNodeFacets = {
   ip_types: string[];
   purity_bands: string[];
   protocols: string[];
+  quality_states: string[];
+  verdicts: string[];
+  confidences: string[];
+  countries: string[];
+  native_values: string[];
+  has_egress_ip: boolean[];
+  purity_states: string[];
+  latency_presets: string[];
+  checks: { id: string; outcomes: string[]; version?: number }[];
+  health_statuses: { id: string; count: number }[];
   subscriptions: {
     id: string;
     name: string;

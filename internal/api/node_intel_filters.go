@@ -12,7 +12,7 @@ import (
 	"prism/internal/service"
 )
 
-// node filters. The live query parameters and the stored export filter
+// Node filters. The live query parameters and the stored export filter
 // JSON are validated by these helpers, so a saved export profile and a live
 // query accept exactly the same values and can never disagree about a node.
 //
@@ -20,15 +20,15 @@ import (
 // with INVALID_ARGUMENT instead of being truncated silently.
 
 const (
-	// MaxNodeCheckFilters is how many repeatable `check=<id>:<outcome>` filters
+	// MaxNodeCheckFilters is how many repeatable `check=<id>:available` filters
 	// one node query may carry.
 	MaxNodeCheckFilters = 20
 	// MaxNodeVerdicts is how many comma-separated values `verdict` may carry.
 	MaxNodeVerdicts = 8
 	// maxNodeCheckIDBytes bounds one check id.
 	maxNodeCheckIDBytes = 64
-	// maxNodeCountryBytes bounds the `country` filter.
-	maxNodeCountryBytes = 4
+	// maxNodeCountryBytes bounds an ISO country code.
+	maxNodeCountryBytes = 2
 )
 
 // nodeIntelFilterValues is the raw text form of the intel filters. Both the
@@ -180,12 +180,12 @@ func parseASNFilter(raw string) (*int, error) {
 // it matches the stored ISO code whatever case the caller used.
 func parseCountryFilter(raw string) (*string, error) {
 	value := strings.ToUpper(strings.TrimSpace(raw))
-	if value == "" || len(value) > maxNodeCountryBytes {
+	if len(value) != maxNodeCountryBytes {
 		return nil, fmt.Errorf("country: must be an ISO country code")
 	}
 	for i := 0; i < len(value); i++ {
 		c := value[i]
-		if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+		if c >= 'A' && c <= 'Z' {
 			continue
 		}
 		return nil, fmt.Errorf("country: must be an ISO country code")
@@ -221,8 +221,8 @@ func parseCheckFilter(raw string) (service.NodeCheckFilter, error) {
 	if id == "" || len(id) > maxNodeCheckIDBytes || !validCheckID(id) {
 		return service.NodeCheckFilter{}, fmt.Errorf("check: invalid check id")
 	}
-	if !slices.Contains(intel.OutcomeValues(), outcome) {
-		return service.NodeCheckFilter{}, fmt.Errorf("check: unsupported outcome %q", outcome)
+	if outcome != "available" {
+		return service.NodeCheckFilter{}, fmt.Errorf("check: unlock filters require available, got %q", outcome)
 	}
 	return service.NodeCheckFilter{ID: id, Outcome: outcome}, nil
 }

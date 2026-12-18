@@ -1,12 +1,17 @@
 package service
 
 import (
-	"testing"
-	"time"
-
+	"context"
 	"net/netip"
+	"prism/internal/intel"
+	"prism/internal/intel/checks"
+	"prism/internal/intel/store"
+	"prism/internal/model"
 	"prism/internal/node"
 	"prism/internal/platform"
+	"slices"
+	"testing"
+	"time"
 
 	"prism/internal/testutil/measurement"
 )
@@ -24,12 +29,29 @@ func makeFixtureNodesRoutable(t *testing.T, cp *ControlPlaneService) {
 	t.Helper()
 	ips := []netip.Addr{}
 	cp.Pool.Range(func(_ node.Hash, e *node.NodeEntry) bool { ips = append(ips, e.GetEgressIP()); return true })
-	cp.Intel = newIntelProjectionForTest(t)
+	cp.Intel = newIntelProjectionForTest(t, cp.Intel.CheckEngine())
+	if err := cp.Intel.ReloadSnapshot(context.Background()); err != nil {
+		t.Fatalf("reload fixture check rows: %v", err)
+	}
 	snap := measurement.Snapshot(ips...)
 	for _, ip := range ips {
 		a, _ := snap.Assessment(ip)
 		cp.Intel.Snapshot().SetAssessment(ip, a)
 	}
+	versions := map[string]int{}
+	if engine := cp.Intel.CheckEngine(); engine != nil {
+		for _, rule := range engine.Rules() {
+			if rule.Enabled {
+				versions[rule.ID] = rule.Version
+			}
+		}
+	}
+	cp.Pool.Range(func(h node.Hash, entry *node.NodeEntry) bool {
+		for checkID, version := range versions {
+			cp.Intel.Snapshot().SetCheck(h.Hex(), checkID, intel.OutcomeLite{CheckVersion: version, EgressIP: entry.GetEgressIP().String(), Outcome: intel.OutcomeAvailable, ValidUntil: time.Now().Add(time.Hour).UnixNano()})
+		}
+		return true
+	})
 	cp.Pool.SetQualitySnapshot(cp.Intel.Snapshot())
 	now := time.Now()
 	cp.Pool.Range(func(h node.Hash, entry *node.NodeEntry) bool {
@@ -201,6 +223,168 @@ func TestPlatformNodeFacets_ListsInventoryValues(t *testing.T) {
 	}
 	if facets.Subscriptions[0].NodeCount != 3 {
 		t.Fatalf("sub-1 node_count = %d, want 3", facets.Subscriptions[0].NodeCount)
+	}
+}
+
+func TestPlatformNodeFacetsIncludeChecksWithoutQualityAssessment(t *testing.T) {
+	fixture := buildPreviewFilterFixture(t)
+	engine := checks.NewEngine(checks.Options{Logf: func(string, ...any) {}})
+	fixture.cp.Intel = newIntelProjectionForTest(t, engine)
+	parsedHash, _ := node.ParseHex(fixture.unknownHash)
+	entry, _ := fixture.cp.Pool.GetEntry(parsedHash)
+	checkVersion := 0
+	for _, rule := range engine.Rules() {
+		if rule.ID == "chatgpt" {
+			checkVersion = rule.Version
+			break
+		}
+	}
+	if err := fixture.cp.Intel.RecordCheck(context.Background(), store.NodeCheck{
+		NodeHash: fixture.unknownHash, CheckID: "chatgpt", CheckVersion: checkVersion, EgressIP: entry.GetEgressIP().String(),
+		Outcome: "available", ObservedAtNs: time.Now().UnixNano(), ValidUntilNs: time.Now().Add(time.Hour).UnixNano(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	facets, err := fixture.cp.PlatformNodeFacets()
+	if err != nil {
+		t.Fatalf("PlatformNodeFacets: %v", err)
+	}
+	found := false
+	for _, check := range facets.Checks {
+		if check.ID == "chatgpt" && slices.Equal(check.Outcomes, []string{"available"}) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("check outcomes omitted a valid result on an unassessed node: %+v", facets.Checks)
+	}
+	rows, err := fixture.cp.ListNodes(NodeFilters{Checks: []NodeCheckFilter{{ID: "chatgpt", Outcome: "available"}}})
+	if err != nil {
+		t.Fatalf("ListNodes with a detected outcome: %v", err)
+	}
+	if len(rows) != 1 || rows[0].NodeHash != fixture.unknownHash {
+		t.Fatalf("check filter returned %+v, want only unassessed node %s", rows, fixture.unknownHash)
+	}
+}
+
+func TestPlatformNodeFacetsHideNonAvailableUnlockOutcomes(t *testing.T) {
+	fixture := buildPreviewFilterFixture(t)
+	fixture.cp.Intel = newIntelProjectionForTest(t)
+	for i, outcome := range []uint8{intel.OutcomeBlocked, intel.OutcomeRegionLimited, intel.OutcomeCaptcha, intel.OutcomeError, intel.OutcomeUnknown} {
+		fixture.cp.Intel.Snapshot().SetCheck(fixture.hkHash, "chatgpt", intel.OutcomeLite{
+			Outcome: outcome, ObservedAt: time.Now().Add(time.Duration(i) * time.Second).UnixNano(), ValidUntil: time.Now().Add(time.Hour).UnixNano(),
+		})
+	}
+	facets, err := fixture.cp.PlatformNodeFacets()
+	if err != nil {
+		t.Fatalf("PlatformNodeFacets: %v", err)
+	}
+	for _, check := range facets.Checks {
+		if check.ID == "chatgpt" {
+			t.Fatalf("non-available outcomes exposed as unlock candidates: %+v", check)
+		}
+	}
+}
+
+func TestPlatformNodeFacetsHealthCountsMatchNodeFilters(t *testing.T) {
+	fixture := buildPreviewFilterFixture(t)
+	for hash, circuitOpen := range map[string]bool{fixture.hkHash: false, fixture.usHash: true} {
+		parsed, err := node.ParseHex(hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry, ok := fixture.cp.Pool.GetEntry(parsed)
+		if !ok {
+			t.Fatalf("entry %s missing", hash)
+		}
+		entry.CircuitOpenSince.Store(0)
+		if circuitOpen {
+			entry.CircuitOpenSince.Store(time.Now().UnixNano())
+		}
+	}
+	unknownHash, _ := node.ParseHex(fixture.unknownHash)
+	unknown, _ := fixture.cp.Pool.GetEntry(unknownHash)
+	unknown.Outbound.Store(nil)
+
+	assertCounts := func(want map[string]int) {
+		t.Helper()
+		facets, err := fixture.cp.PlatformNodeFacets()
+		if err != nil {
+			t.Fatalf("PlatformNodeFacets: %v", err)
+		}
+		counts := make(map[string]int, len(facets.HealthStatuses))
+		for _, status := range facets.HealthStatuses {
+			counts[status.ID] = status.Count
+		}
+		if facets.TotalNodes != 3 {
+			t.Fatalf("all count = %d, want 3", facets.TotalNodes)
+		}
+		filters := map[string]NodeFilters{
+			"healthy":      {Enabled: intelTestBoolPtr(true), HasOutbound: intelTestBoolPtr(true), CircuitOpen: intelTestBoolPtr(false)},
+			"circuit_open": {Enabled: intelTestBoolPtr(true), HasOutbound: intelTestBoolPtr(true), CircuitOpen: intelTestBoolPtr(true)},
+			"error":        {Enabled: intelTestBoolPtr(true), HasOutbound: intelTestBoolPtr(false)},
+			"disabled":     {Enabled: intelTestBoolPtr(false)},
+		}
+		for id, nodeFilters := range filters {
+			rows, err := fixture.cp.ListNodes(nodeFilters)
+			if err != nil {
+				t.Fatalf("ListNodes(%s): %v", id, err)
+			}
+			if counts[id] != len(rows) || len(rows) != want[id] {
+				t.Errorf("%s: facet=%d list=%d want=%d", id, counts[id], len(rows), want[id])
+			}
+		}
+	}
+
+	assertCounts(map[string]int{"healthy": 1, "circuit_open": 1, "error": 1, "disabled": 0})
+	fixture.cp.SubMgr.Lookup("sub-1").SetEnabled(false)
+	assertCounts(map[string]int{"healthy": 0, "circuit_open": 0, "error": 0, "disabled": 3})
+}
+
+func TestCreatePlatform_RequiredServiceDefaultsToAvailable(t *testing.T) {
+	cp := newPlatformCompileFixture(t)
+	name := "required-service-default"
+	created, err := cp.CreatePlatform(CreatePlatformRequest{
+		Name:          &name,
+		QualityPolicy: &model.QualityPolicy{RequiredChecks: map[string]string{"chatgpt": ""}},
+	})
+	if err != nil {
+		t.Fatalf("CreatePlatform: %v", err)
+	}
+	if created.QualityPolicy.RequiredChecks["chatgpt"] != "available" {
+		t.Fatalf("created required_checks=%v", created.QualityPolicy.RequiredChecks)
+	}
+	stored, err := cp.Engine.GetPlatform(created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.QualityPolicy.RequiredChecks["chatgpt"] != "available" {
+		t.Fatalf("stored required_checks=%v", stored.QualityPolicy.RequiredChecks)
+	}
+}
+
+func TestUpdatePlatform_RequiredServiceDefaultsToAvailable(t *testing.T) {
+	cp := newPlatformCompileFixture(t)
+	name := "legacy-service-requirement"
+	created, err := cp.CreatePlatform(CreatePlatformRequest{Name: &name})
+	if err != nil {
+		t.Fatalf("CreatePlatform: %v", err)
+	}
+	updated, err := cp.UpdatePlatform(created.ID, []byte(`{"quality_policy":{"required_checks":{"chatgpt":""}}}`))
+	if err != nil {
+		t.Fatalf("UpdatePlatform: %v", err)
+	}
+	if updated.QualityPolicy.RequiredChecks["chatgpt"] != "available" {
+		t.Fatalf("updated required_checks=%v", updated.QualityPolicy.RequiredChecks)
+	}
+	stored, err := cp.Engine.GetPlatform(created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.QualityPolicy.RequiredChecks["chatgpt"] != "available" {
+		t.Fatalf("stored required_checks=%v", stored.QualityPolicy.RequiredChecks)
 	}
 }
 

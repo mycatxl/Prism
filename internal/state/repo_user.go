@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"reflect"
 	"runtime"
 	"strings"
 
@@ -150,6 +151,43 @@ func (r *StateRepo) DeleteUser(id string) error {
 // UpsertPlan inserts or updates a plan by ID. A duplicate name returns
 // ErrConflict. CreatedAtNs is preserved on update.
 func (r *StateRepo) UpsertPlan(p model.Plan) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return upsertPlan(r.db, p)
+}
+
+// UpdatePlan compares the complete row read by the caller before writing. A
+// stale edit must not unhide or re-enable a template, nor recreate a deleted one.
+func (r *StateRepo) UpdatePlan(p, expected model.Plan) error {
+	if p.ID != expected.ID {
+		return fmt.Errorf("%w: the plan identity changed", ErrConflict)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	tx, err := r.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin plan update: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	current, err := scanPlan(tx.QueryRow("SELECT "+planColumns+" FROM plans WHERE id = ?", p.ID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("read plan for update: %w", err)
+	}
+	if !reflect.DeepEqual(current, expected) {
+		return fmt.Errorf("%w: the plan changed; reload it and retry", ErrConflict)
+	}
+	if err := upsertPlan(tx, p); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func upsertPlan(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, p model.Plan) error {
 	platforms, err := encodeStringSliceJSON(p.Platforms)
 	if err != nil {
 		return fmt.Errorf("encode plan platforms: %w", err)
@@ -165,14 +203,11 @@ func (r *StateRepo) UpsertPlan(p model.Plan) error {
 		p.Status = "active"
 	}
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	_, err = r.db.Exec(`
+	_, err = db.Exec(`
 		INSERT INTO plans (id, name, platforms_json, ip_tiers_json, traffic_bytes, period,
 		                   max_concurrent, max_rps, max_bandwidth_bps, max_keys, duration_days,
-		                   price_micro, status, created_at_ns, updated_at_ns)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		                   price_micro, is_hidden, status, created_at_ns, updated_at_ns)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name              = excluded.name,
 			platforms_json    = excluded.platforms_json,
@@ -185,11 +220,12 @@ func (r *StateRepo) UpsertPlan(p model.Plan) error {
 			max_keys          = excluded.max_keys,
 			duration_days     = excluded.duration_days,
 			price_micro       = excluded.price_micro,
+			is_hidden         = excluded.is_hidden,
 			status            = excluded.status,
 			updated_at_ns     = excluded.updated_at_ns
 	`, p.ID, p.Name, platforms, ipTiers, p.TrafficBytes, p.Period,
 		p.MaxConcurrent, p.MaxRPS, p.MaxBandwidthBps, p.MaxKeys, p.DurationDays,
-		p.PriceMicro, p.Status, p.CreatedAtNs, p.UpdatedAtNs)
+		p.PriceMicro, p.IsHidden, p.Status, p.CreatedAtNs, p.UpdatedAtNs)
 	if isSQLiteUniqueConstraint(err) {
 		return fmt.Errorf("%w: plan name already exists", ErrConflict)
 	}
@@ -198,7 +234,7 @@ func (r *StateRepo) UpsertPlan(p model.Plan) error {
 
 const planColumns = `id, name, platforms_json, ip_tiers_json, traffic_bytes, period,
 	max_concurrent, max_rps, max_bandwidth_bps, max_keys, duration_days,
-	price_micro, status, created_at_ns, updated_at_ns`
+	price_micro, is_hidden, status, created_at_ns, updated_at_ns`
 
 func scanPlan(row interface{ Scan(...any) error }) (model.Plan, error) {
 	var p model.Plan
@@ -206,7 +242,7 @@ func scanPlan(row interface{ Scan(...any) error }) (model.Plan, error) {
 	var maxBandwidth sql.NullInt64
 	err := row.Scan(&p.ID, &p.Name, &platformsJSON, &ipTiersJSON, &p.TrafficBytes, &p.Period,
 		&p.MaxConcurrent, &p.MaxRPS, &maxBandwidth, &p.MaxKeys, &p.DurationDays,
-		&p.PriceMicro, &p.Status, &p.CreatedAtNs, &p.UpdatedAtNs)
+		&p.PriceMicro, &p.IsHidden, &p.Status, &p.CreatedAtNs, &p.UpdatedAtNs)
 	if err != nil {
 		return model.Plan{}, err
 	}
@@ -490,11 +526,7 @@ func (r *StateRepo) AdvanceTOTPLastUsed(userID string, stepNs int64) (bool, erro
 
 // --- user_subscriptions ---
 
-// UpsertUserSubscription inserts or updates a subscription by ID. A write that
-// would leave the user with a second active row is ErrConflict: 000020's
-// ux_user_subscriptions_active is the guard, and this is where its constraint
-// error becomes a conflict the caller can answer with instead of a fault.
-func (r *StateRepo) UpsertUserSubscription(s model.UserSubscription) error {
+func normalizeUserSubscription(s model.UserSubscription) (model.UserSubscription, string) {
 	snapshot := strings.TrimSpace(s.PlanSnapshotJSON)
 	if snapshot == "" {
 		snapshot = "{}"
@@ -502,6 +534,15 @@ func (r *StateRepo) UpsertUserSubscription(s model.UserSubscription) error {
 	if s.Status == "" {
 		s.Status = model.SubscriptionStatusActive
 	}
+	return s, snapshot
+}
+
+// UpsertUserSubscription inserts or updates a subscription by ID. A write that
+// would leave the user with a second active row is ErrConflict: 000020's
+// ux_user_subscriptions_active is the guard, and this is where its constraint
+// error becomes a conflict the caller can answer with instead of a fault.
+func (r *StateRepo) UpsertUserSubscription(s model.UserSubscription) error {
+	s, snapshot := normalizeUserSubscription(s)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -530,6 +571,44 @@ func (r *StateRepo) UpsertUserSubscription(s model.UserSubscription) error {
 	return err
 }
 
+// ReplaceActiveUserSubscription atomically ends the user's current grant and
+// inserts its replacement. If writing the new row fails, the existing grant
+// stays active; the service must never publish a half-completed assignment.
+func (r *StateRepo) ReplaceActiveUserSubscription(s model.UserSubscription) error {
+	s, snapshot := normalizeUserSubscription(s)
+	if s.Status != model.SubscriptionStatusActive {
+		return fmt.Errorf("%w: replacement subscription must be active", ErrConflict)
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	tx, err := r.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin subscription replacement: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`UPDATE user_subscriptions SET status = ? WHERE user_id = ? AND status = ?`,
+		model.SubscriptionStatusExpired, s.UserID, model.SubscriptionStatusActive); err != nil {
+		return fmt.Errorf("expire previous subscription: %w", err)
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO user_subscriptions (id, user_id, plan_id, plan_snapshot_json, starts_at_ns,
+		                                expires_at_ns, period_start_ns, period_used_bytes,
+		                                auto_renew, period_index, status)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, s.ID, s.UserID, nullableString(s.PlanID), snapshot, s.StartsAtNs,
+		s.ExpiresAtNs, s.PeriodStartNs, s.PeriodUsedBytes, s.AutoRenew, s.PeriodIndex, s.Status); err != nil {
+		if isSQLiteUniqueConstraint(err) {
+			return fmt.Errorf("%w: subscription replacement conflicts with existing state", ErrConflict)
+		}
+		return fmt.Errorf("write replacement subscription: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit subscription replacement: %w", err)
+	}
+	return nil
+}
+
 // UpdateUserSubscriptionTerms rewrites the terms of an existing subscription
 // and leaves the usage counters alone: period_used_bytes and period_start_ns
 // are never written here.
@@ -554,13 +633,7 @@ func (r *StateRepo) ReactivateUserSubscription(s, expected model.UserSubscriptio
 }
 
 func (r *StateRepo) updateUserSubscriptionTerms(s, expected model.UserSubscription, replaceActive bool) error {
-	snapshot := strings.TrimSpace(s.PlanSnapshotJSON)
-	if snapshot == "" {
-		snapshot = "{}"
-	}
-	if s.Status == "" {
-		s.Status = model.SubscriptionStatusActive
-	}
+	s, snapshot := normalizeUserSubscription(s)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -571,6 +644,12 @@ func (r *StateRepo) updateUserSubscriptionTerms(s, expected model.UserSubscripti
 	}
 	defer func() { _ = tx.Rollback() }()
 	if replaceActive {
+		// A paused snapshot may predate an emergency plan stop. Recheck the
+		// template in this transaction before granting access or ending the
+		// user's current subscription. Hiding does not restrict restoration.
+		if _, err := activePlanTx(tx, s.PlanID, false); err != nil {
+			return err
+		}
 		// Replacement and the target's compare-and-swap are one transaction.
 		// A stale activation must not end the subscription that won the race.
 		if _, err := tx.Exec(`UPDATE user_subscriptions SET status = ? WHERE user_id = ? AND id != ? AND status = ?`,
@@ -667,6 +746,21 @@ func (r *StateRepo) GetActiveUserSubscription(userID string) (*model.UserSubscri
 		return nil, fmt.Errorf("get active user subscription: %w", err)
 	}
 	return &s, nil
+}
+
+// GetLatestUserSubscription supports inspecting the most recent paused grant
+// without bringing an older subscription back into the active user list.
+func (r *StateRepo) GetLatestUserSubscription(userID string) (*model.UserSubscription, error) {
+	row := r.db.QueryRow("SELECT "+userSubscriptionColumns+` FROM user_subscriptions
+		WHERE user_id = ? ORDER BY starts_at_ns DESC, rowid DESC LIMIT 1`, userID)
+	sub, err := scanUserSubscription(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get latest user subscription: %w", err)
+	}
+	return &sub, nil
 }
 
 // ListUserSubscriptions returns every subscription ordered by user.

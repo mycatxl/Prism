@@ -1,6 +1,7 @@
 import { useI18n } from "../../../i18n";
 import type { NodeIntel } from "../types";
 import { measurementStatusLabel } from "../quality/presentation";
+import { Disclosure } from "../../../components/control-plane";
 
 const fieldLabels: Record<string, string> = {
   purity: "纯净度", network_type: "网络类型", egress_ipv4: "IPv4 出口", egress_ipv6: "IPv6 出口",
@@ -14,7 +15,7 @@ export function NodeEvidenceFacts({ intel }: { intel?: NodeIntel | null }) {
   const { t } = useI18n();
   const groups = new Map<string, string[]>();
   for (const [field, fact] of Object.entries(intel?.facts ?? {})) {
-    if (fact.state === "known" || !fieldLabels[field]) continue;
+    if (field === "checks" || field.startsWith("check:") || fact.state === "known" || !fieldLabels[field]) continue;
     const message = t(measurementStatusLabel(fact));
     const fields = groups.get(message) ?? [];
     fields.push(t(fieldLabels[field]));
@@ -22,12 +23,11 @@ export function NodeEvidenceFacts({ intel }: { intel?: NodeIntel | null }) {
   }
   if (groups.size === 0) return null;
   return <div className="space-y-2 text-xs text-ink-soft" data-testid="node-evidence">
-    <details>
-      <summary className="cursor-pointer">{t("待完善的检测结果")}</summary>
+    <Disclosure title={t("待完善的检测结果")}>
       <ul className="mt-2 space-y-3">{[...groups].map(([message, fields]) => <li key={message}>
         <p>{fields.join(" · ")}</p>
         <p>{message}</p>
       </li>)}</ul>
-    </details>
+    </Disclosure>
   </div>;
 }

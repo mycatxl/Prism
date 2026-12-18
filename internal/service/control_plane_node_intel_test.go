@@ -2,12 +2,14 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"net/netip"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"prism/internal/intel"
+	"prism/internal/intel/checks"
 	"prism/internal/intel/jobs"
 	"prism/internal/intel/store"
 	"prism/internal/model"
@@ -27,8 +29,12 @@ func intelTestBoolPtr(value bool) *bool    { return &value }
 
 // newIntelProjectionForTest opens a throw-away intel.db and returns the service
 // whose in-memory projection the node list reads.
-func newIntelProjectionForTest(t *testing.T) *intel.Service {
+func newIntelProjectionForTest(t *testing.T, engines ...*checks.Engine) *intel.Service {
 	t.Helper()
+	var checkEngine *checks.Engine
+	if len(engines) > 0 {
+		checkEngine = engines[0]
+	}
 	st, err := store.Open(filepath.Join(t.TempDir(), "state", store.FileName))
 	if err != nil {
 		t.Fatalf("open intel store: %v", err)
@@ -36,7 +42,8 @@ func newIntelProjectionForTest(t *testing.T) *intel.Service {
 	t.Cleanup(func() { _ = st.Close() })
 
 	svc, err := intel.NewService(intel.Options{
-		Store: st,
+		Store:       st,
+		CheckEngine: checkEngine,
 		Scope: jobs.ScopeResolverFunc(func(context.Context, jobs.Scope) ([]string, error) {
 			return nil, nil
 		}),
@@ -44,7 +51,9 @@ func newIntelProjectionForTest(t *testing.T) *intel.Service {
 	if err != nil {
 		t.Fatalf("intel.NewService: %v", err)
 	}
-	t.Cleanup(svc.Stop)
+	if err := svc.ReloadSnapshot(context.Background()); err != nil {
+		t.Fatalf("reload check fixture projection: %v", err)
+	}
 	return svc
 }
 
@@ -59,10 +68,16 @@ type intelNodeFixture struct {
 
 // buildIntelNodeFixture builds three nodes: one clean assessment, one poor
 // assessment and one without any assessment at all.
-func buildIntelNodeFixture(t *testing.T) intelNodeFixture {
+func buildIntelNodeFixture(t *testing.T, engines ...*checks.Engine) intelNodeFixture {
 	t.Helper()
-
-	svc := newIntelProjectionForTest(t)
+	var checkEngine *checks.Engine
+	if len(engines) > 0 {
+		checkEngine = engines[0]
+	}
+	if checkEngine == nil {
+		checkEngine = checks.NewEngine(checks.Options{Logf: func(string, ...any) {}})
+	}
+	svc := newIntelProjectionForTest(t, checkEngine)
 	subMgr := topology.NewSubscriptionManager()
 	pool := newNodeListTestPool(subMgr)
 	sub := subscription.NewSubscription("sub-intel", "sub-intel", "https://example.com/a", true, false)
@@ -119,16 +134,40 @@ func buildIntelNodeFixture(t *testing.T) intelNodeFixture {
 		ValidUntil: validUntil,
 		ComputedAt: now.Add(-2 * time.Hour).UnixNano(),
 	})
-	svc.Snapshot().SetCheck(clean.Hex(), "chatgpt", intel.OutcomeLite{
-		Outcome:    intel.OutcomeAvailable,
-		ValidUntil: validUntil,
-		ObservedAt: now.UnixNano(),
-	})
-	svc.Snapshot().SetCheck(poor.Hex(), "chatgpt", intel.OutcomeLite{
-		Outcome:    intel.OutcomeBlocked,
-		ValidUntil: validUntil,
-		ObservedAt: now.UnixNano(),
-	})
+	if checkEngine != nil {
+		for _, rule := range checkEngine.Rules() {
+			if rule.ID == "chatgpt" {
+				for _, hash := range []node.Hash{clean, poor} {
+					outcome := "available"
+					if hash == poor {
+						outcome = "blocked"
+					}
+					entry, _ := pool.GetEntry(hash)
+					if err := svc.Store().UpsertNodeCheck(context.Background(), store.NodeCheck{NodeHash: hash.Hex(), CheckID: "chatgpt", CheckVersion: rule.Version, EgressIP: entry.GetEgressIP().String(), Outcome: outcome, ObservedAtNs: now.UnixNano(), ValidUntilNs: validUntil}); err != nil {
+						t.Fatalf("persist fixture check: %v", err)
+					}
+				}
+				break
+			}
+		}
+	}
+	rows := []store.Assessment{
+		{Profile: "prism-purity-v5-ippure", State: "valid", Verdict: "favorable", PurityScore: sql.NullInt64{Int64: 95, Valid: true}, IPType: "datacenter", Confidence: "high", Native: sql.NullInt64{Int64: 1, Valid: true}, Flags: int64(intel.FlagProxy), ASN: sql.NullInt64{Int64: 13335, Valid: true}, ASOrg: "Cloudflare", Country: "JP", City: "Tokyo", ValidUntilNs: validUntil, ComputedAtNs: now.Add(-time.Minute).UnixNano()},
+		{Profile: "prism-purity-v5-ippure", State: "valid", Verdict: "high_risk", PurityScore: sql.NullInt64{Int64: 40, Valid: true}, IPType: "residential", Confidence: "low", Native: sql.NullInt64{Int64: 0, Valid: true}, Flags: int64(intel.FlagAbuse), ASN: sql.NullInt64{Int64: 64500, Valid: true}, ASOrg: "Example ISP", Country: "US", City: "Dallas", ValidUntilNs: validUntil, ComputedAtNs: now.Add(-2 * time.Hour).UnixNano()},
+	}
+	cleanEntry, _ := pool.GetEntry(clean)
+	poorEntry, _ := pool.GetEntry(poor)
+	rows[0].IP = cleanEntry.GetEgressIP().String()
+	rows[1].IP = poorEntry.GetEgressIP().String()
+	for _, row := range rows {
+		if err := svc.Store().UpsertAssessment(context.Background(), row); err != nil {
+			t.Fatalf("persist fixture assessment: %v", err)
+		}
+	}
+	if err := svc.ReloadSnapshot(context.Background()); err != nil {
+		t.Fatalf("reload fixture evidence: %v", err)
+	}
+	pool.SetQualitySnapshot(svc.Snapshot())
 
 	cp := &ControlPlaneService{Pool: pool, SubMgr: subMgr, Intel: svc}
 	return intelNodeFixture{cp: cp, svc: svc, clean: clean, poor: poor, absent: absent, now: now}
@@ -180,7 +219,7 @@ func TestListNodes_IntelFieldForUnassessedNodeIsExplicitlyEmpty(t *testing.T) {
 }
 
 func TestListNodes_IntelFieldForAssessedNode(t *testing.T) {
-	fixture := buildIntelNodeFixture(t)
+	fixture := buildIntelNodeFixture(t, checks.NewEngine(checks.Options{Logf: func(string, ...any) {}}))
 	byHash := listNodeHashesByHash(t, fixture.cp, NodeFilters{})
 
 	assessed, ok := byHash[fixture.clean.Hex()]
@@ -242,7 +281,7 @@ func TestListNodes_IntelStateIsStaleAfterValidUntil(t *testing.T) {
 }
 
 func TestListNodes_IntelFilters(t *testing.T) {
-	fixture := buildIntelNodeFixture(t)
+	fixture := buildIntelNodeFixture(t, checks.NewEngine(checks.Options{Logf: func(string, ...any) {}}))
 
 	tests := []struct {
 		name    string

@@ -8,8 +8,8 @@ import (
 	"prism/internal/service"
 )
 
-// Test notifications require the administrator's browser session and CSRF,
-// just like saving the external notification credentials.
+// HandleTestOperationalAlert sends a test notification with an administrator's
+// browser session and CSRF, just like saving external notification credentials.
 func HandleTestOperationalAlert(cp *service.ControlPlaneService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

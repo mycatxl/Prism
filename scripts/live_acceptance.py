@@ -33,6 +33,7 @@ IDENTITY_HEADERS = ("X-Forwarded-For", "Via", "Forwarded", "X-Real-IP",
                     "Client-IP", "X-Client-IP", "True-Client-IP",
                     "CF-Connecting-IP", "X-ProxyUser-IP")
 MAX_BODY = 65536
+CLOCK_SKEW_TOLERANCE_SECONDS = 60
 REF_FIELDS = ("authority_ref", "upstream_ref", "target_ref", "asset_inventory_ref",
               "proxy_secret_ref", "admin_secret_ref")
 MANIFEST_FIELDS = {"schema", "prism_url", "platform", "platform_id", "node_hash",
@@ -378,20 +379,25 @@ class Runner:
         target = url(endpoint, offline=self.offline)
         # All three paths log the requested authority, including explicit port.
         host = target.netloc if protocol == "reverse" else f"{target.hostname}:{target.port or 443}"
+        started_time = dt.datetime.fromisoformat(started.replace("Z", "+00:00"))
+        log_window_start = (started_time - dt.timedelta(seconds=CLOCK_SKEW_TOLERANCE_SECONDS)).isoformat()
         query = urlencode({"account": account, "platform_id": self.m["platform_id"],
                            "proxy_type": PROTOCOLS[protocol], "target_host": host,
-                           "from": started, "limit": 2})
+                           "from": log_window_start, "limit": 2})
         while True:
             page = self.api("/request-logs?" + query)
             rows = page.get("items")
             require(isinstance(rows, list) and not page.get("has_more") and len(rows) <= 1, "LOG_AMBIGUOUS")
             if rows:
                 row = rows[0]
+                row_ts = timestamp(row.get("ts"))
+                started_ts = timestamp(started)
                 require(row.get("account") == account and row.get("platform_id") == self.m["platform_id"]
                         and row.get("proxy_type") == PROTOCOLS[protocol] and row.get("target_host") == host
                         and row.get("node_hash") == self.m["node_hash"] and row.get("egress_ip") == str(self.expected)
                         and row.get("net_ok") is True and not row.get("prism_error")
-                        and timestamp(started) <= timestamp(row.get("ts")) <= time.time(), "LOG_CORRELATION_FAILED")
+                        and started_ts - CLOCK_SKEW_TOLERANCE_SECONDS <= row_ts
+                        <= started_ts + CLOCK_SKEW_TOLERANCE_SECONDS, "LOG_CORRELATION_FAILED")
                 ident = row.get("id")
                 require(isinstance(ident, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", ident)
                         and ident not in self.used_logs, "LOG_REPLAY")

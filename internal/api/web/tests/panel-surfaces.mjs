@@ -38,10 +38,12 @@ export async function assertOverlay(page, surface) {
   // including when a reduced-motion animation still occupies one frame.
   await expect.poll(() => surface.evaluate((element) => {
     const box = element.getBoundingClientRect();
+    const anchored = element.dataset.placement === "initial-center";
     const centered = element.getAttribute("role") !== "dialog" ||
-      (Math.abs((box.left + box.right) / 2 - innerWidth / 2) <= 1 && Math.abs((box.top + box.bottom) / 2 - innerHeight / 2) <= 1);
+      (Math.abs((box.left + box.right) / 2 - innerWidth / 2) <= 1 &&
+        (anchored ? Math.abs(box.top - parseFloat(getComputedStyle(element).top)) <= 1 : Math.abs((box.top + box.bottom) / 2 - innerHeight / 2) <= 1));
     return centered && box.left >= -1 && box.top >= -1 && box.right <= innerWidth + 1 && box.bottom <= innerHeight + 1;
-  }), { message: "overlay must settle inside the viewport and dialogs must settle at its center" }).toBe(true);
+  }), { message: "overlay must settle inside the viewport at its horizontal center and opening anchor" }).toBe(true);
   const geometry = await surface.evaluate((element) => {
     const box = element.getBoundingClientRect();
     const body = element.querySelector(".workspace-drawer__body, .workspace-sheet__body, .apple-dialog__body");
@@ -53,6 +55,7 @@ export async function assertOverlay(page, surface) {
       left: box.left, top: box.top, right: box.right, bottom: box.bottom,
       viewportWidth: innerWidth, viewportHeight: innerHeight,
       dialog: element.getAttribute("role") === "dialog",
+      anchored: element.dataset.placement === "initial-center",
       width: box.width, height: box.height,
       centerX: box.left + box.width / 2, centerY: box.top + box.height / 2,
       bodyScrollable: !bodyStyle || ["auto", "scroll"].includes(bodyStyle.overflowY),
@@ -70,7 +73,8 @@ export async function assertOverlay(page, surface) {
   assert.ok(geometry.bodyInset, "dialog content must retain at least 16px of breathing room");
   if (geometry.dialog) {
     assert.ok(Math.abs(geometry.centerX - geometry.viewportWidth / 2) <= 1, `dialog must be horizontally centered: ${JSON.stringify(geometry)}`);
-    assert.ok(Math.abs(geometry.centerY - geometry.viewportHeight / 2) <= 1, `dialog must be vertically centered: ${JSON.stringify(geometry)}`);
+    if (!geometry.anchored) assert.ok(Math.abs(geometry.centerY - geometry.viewportHeight / 2) <= 1, `dialog must be vertically centered: ${JSON.stringify(geometry)}`);
+    else assert.ok(geometry.top >= 16 - 1, `anchored dialog must retain its top viewport margin: ${JSON.stringify(geometry)}`);
     assert.ok(geometry.width <= 640 + 1, "dialog width must stay readable on wide screens");
     assert.ok(geometry.height <= geometry.viewportHeight * 0.85 + 1, "dialog must leave at least 15% of the viewport outside it");
     assert.ok(geometry.bodyScrollable, "long dialog content must scroll internally");
@@ -103,8 +107,17 @@ export async function inspectSelects(page, scope, key) {
 }
 
 export function registerPanelSurfaceChecks(check) {
+  check("surface: platform filter toolbar exposes no inert search icon", async ({ page, origin }) => {
+    await page.goto(origin + "/ui/ops/platforms");
+    const actions = page.locator(".workspace-platform-command .workspace-command__actions");
+    await expect(actions.locator("svg")).toHaveCount(0);
+    await page.getByLabel("搜索平台", { exact: true }).fill("Default");
+    await expect(page.getByRole("button", { name: "清除筛选", exact: true })).toBeVisible();
+    await expect(actions.locator("svg")).toHaveCount(0);
+  });
+
   for (const [route, action, title] of creationSurfaces) {
-    check(`surface: ${route} centered creation dialog, keyboard, selects and geometry at all widths`, async ({ page, origin }) => {
+    check(`surface: ${route} anchored creation dialog, keyboard, selects and geometry at all widths`, async ({ page, origin }) => {
       try {
         for (const width of widths) {
           await page.setViewportSize({ width, height: 900 });

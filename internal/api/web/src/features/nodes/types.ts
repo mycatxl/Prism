@@ -110,18 +110,19 @@ export type NodeListFilters = {
   circuit_open?: boolean;
   has_outbound?: boolean;
   has_egress_ip?: boolean;
+  purity_min?: number;
   /** Reference latency in ms: minimum inclusive, maximum exclusive. Unmeasured nodes do not match. */
   latency_min?: number;
   latency_max?: number;
- // intel filters. `check` is repeatable and each entry is
-  // "<check id>:<outcome>".
-  purity_min?: number;
+  // Intel filters.
   purity_max?: number;
   verdict?: string;
   confidence_min?: string;
   native?: boolean;
   asn?: number;
   country?: string;
+  capability?: string;
+  /** Service IDs whose current, successful access result is required. */
   check?: string[];
 };
 

@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -11,12 +12,15 @@ import (
 
 const maxNodeLatencyMs = 3_600_000
 
+var nodeLatencyNumber = regexp.MustCompile(`(?i)^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$`)
+
 func parseNodeLatencyBound(raw, field string) (*float64, error) {
-	if strings.TrimSpace(raw) == "" {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
 		return nil, nil
 	}
-	value, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-	if err != nil || !validNodeLatencyBound(value) {
+	value, err := strconv.ParseFloat(raw, 64)
+	if !nodeLatencyNumber.MatchString(raw) || err != nil || !validNodeLatencyBound(value) {
 		return nil, fmt.Errorf("%s: must be finite and between 0 and %d milliseconds", field, maxNodeLatencyMs)
 	}
 	return &value, nil
@@ -28,6 +32,9 @@ func validNodeLatencyBound(value float64) bool {
 
 // List and export use the same bounds: minimum inclusive, maximum exclusive.
 func validateNodeOperationalFilters(filters *service.NodeFilters) error {
+	if filters.HasEgressIP != nil && !*filters.HasEgressIP && filters.EgressIP != nil && strings.TrimSpace(*filters.EgressIP) != "" {
+		return fmt.Errorf("has_egress_ip: no egress IP conflicts with an exact egress address")
+	}
 	for _, bound := range []struct {
 		name  string
 		value *float64

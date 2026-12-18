@@ -52,6 +52,7 @@ type RuntimeConfigForm = {
   tron_usdt_contract: string;
   tron_trx_enabled: boolean;
   tron_trx_ratio: string;
+  tron_trx_rate_source: "market" | "fixed";
   tron_window_minutes: string;
 
   request_log_enabled: boolean;
@@ -91,6 +92,7 @@ const EDITABLE_FIELDS: readonly (keyof RuntimeConfig)[] = [
   "tron_usdt_contract",
   "tron_trx_enabled",
   "tron_trx_ratio",
+  "tron_trx_rate_source",
   "tron_window_minutes",
 
   "request_log_enabled",
@@ -125,6 +127,7 @@ const FIELD_LABELS: Record<RuntimeField, string> = {
   tron_usdt_contract: "TRC20 USDT 合约",
   tron_trx_enabled: "启用原生 TRX 充值",
   tron_trx_ratio: "每 TRX 兑换余额",
+  tron_trx_rate_source: "TRX 报价来源",
   tron_window_minutes: "订单有效分钟数",
 
   request_log_enabled: "启用请求日志",
@@ -146,7 +149,7 @@ const FIELD_LABELS: Record<RuntimeField, string> = {
 };
 
 const CATEGORIES: readonly Category[] = [
- { id:"payments", title:"支付网关", description:"LinuxDO 积分和 TRON 链上充值，保存后即时生效", fields:["ldc_enabled","ldc_gateway_url","ldc_pid","ldc_key","ldc_rate","ldc_notify_url","ldc_return_url","tron_deposit_enabled","tron_address","tron_api_key","tron_usdt_contract","tron_trx_enabled","tron_trx_ratio","tron_window_minutes"], staticCount:0 },
+ { id:"payments", title:"支付网关", description:"LinuxDO 积分和 TRON 链上充值，保存后即时生效", fields:["ldc_enabled","ldc_gateway_url","ldc_pid","ldc_key","ldc_rate","ldc_notify_url","ldc_return_url","tron_deposit_enabled","tron_address","tron_api_key","tron_usdt_contract","tron_trx_enabled","tron_trx_ratio","tron_trx_rate_source","tron_window_minutes"], staticCount:0 },
   { id: "health", title: "探测与路由", description: "健康阈值、出口探测和线路选择", fields: ["max_consecutive_failures", "latency_test_url", "max_latency_test_interval", "max_authority_latency_test_interval", "max_egress_test_interval", "p2c_latency_window", "latency_decay_window", "latency_authorities_raw"], staticCount: 0 },
   { id: "logs", title: "请求日志", description: "记录内容、大小上限和日志落库", fields: ["request_log_enabled", "reverse_proxy_log_detail_enabled", "reverse_proxy_log_req_headers_max_bytes", "reverse_proxy_log_req_body_max_bytes", "reverse_proxy_log_resp_headers_max_bytes", "reverse_proxy_log_resp_body_max_bytes"], staticCount: 5 },
   { id: "storage", title: "缓存与持久化", description: "运行状态的刷盘频率和批量阈值", fields: ["cache_flush_interval", "cache_flush_dirty_threshold"], staticCount: 0 },
@@ -171,6 +174,7 @@ function configToForm(config: SystemConfigView): RuntimeConfigForm {
     tron_usdt_contract: config.tron_usdt_contract,
     tron_trx_enabled: config.tron_trx_enabled,
     tron_trx_ratio: formatPaymentRate(config.tron_trx_ratio),
+    tron_trx_rate_source: config.tron_trx_rate_source,
     tron_window_minutes: String(config.tron_window_minutes),
 
     request_log_enabled: config.request_log_enabled,
@@ -236,6 +240,7 @@ function parseForm(form: RuntimeConfigForm, t: Translator): RuntimeConfig {
     tron_usdt_contract: form.tron_usdt_contract,
     tron_trx_enabled: form.tron_trx_enabled,
     tron_trx_ratio: parsePositiveRate(form.tron_trx_ratio, t),
+    tron_trx_rate_source: form.tron_trx_rate_source,
     tron_window_minutes: windowMinutes,
 
     request_log_enabled: form.request_log_enabled,
@@ -353,14 +358,21 @@ function RuntimeFieldEditor({ field, form, defaultForm, pending, setField, resto
   const label = t(FIELD_LABELS[field]);
   const defaultValue = defaultForm ? String(field === "latency_authorities_raw" ? defaultForm.latency_authorities_raw : defaultForm[field]) : "";
   const restoreButton = <RestoreButton label={t("恢复为默认值")} value={defaultValue} disabled={pending || !defaultForm} onPress={() => restore(field)} />;
+  if (field === "tron_trx_rate_source") {
+    return <div className="workspace-inset-stack"><ControlTabs items={[{id:"market",label:t("市场价")},{id:"fixed",label:t("固定价")}] as const} selectedKey={form.tron_trx_rate_source} onSelectionChange={(key) => { if (key === "market" || key === "fixed") setField("tron_trx_rate_source", key); }} label={label} /><span className="workspace-drawer-actions">{restoreButton}</span></div>;
+  }
+  if (field === "tron_trx_ratio") {
+    return <div className="workspace-inset-stack"><ControlInput label={label} inputMode="decimal" value={form.tron_trx_ratio} disabled={pending} onChange={(event) => setField("tron_trx_ratio", event.target.value)} /><span className="workspace-drawer-actions">{restoreButton}</span><span className="workspace-muted">{t("TRX 行情报价自动更新；此固定值仅用于固定报价模式。")}</span></div>;
+  }
+  const hint = String(field) === "request_log_enabled" ? t("记录代理请求的结构化日志。"): String(field) === "reverse_proxy_log_detail_enabled" ? t("记录更详细的反向代理诊断字段。") : t("保存后即时生效");
   if (typeof form[field] === "boolean") {
-    return <div className="workspace-inset-stack"><ControlSwitch label={label} hint={field === "request_log_enabled" ? t("记录代理请求的结构化日志。"): field === "reverse_proxy_log_detail_enabled" ? t("记录更详细的反向代理诊断字段。") : t("保存后即时生效")} isSelected={Boolean(form[field])} isDisabled={pending} onChange={(value) => setField(field, value)} /><span className="workspace-drawer-actions">{restoreButton}</span></div>;
+    return <div className="workspace-inset-stack"><ControlSwitch label={label} hint={hint} isSelected={Boolean(form[field])} isDisabled={pending} onChange={(value) => setField(field, value)} /><span className="workspace-drawer-actions">{restoreButton}</span></div>;
   }
   if (field === "latency_authorities_raw") {
     return <div className="workspace-field-with-action"><ControlTextarea label={label} hint={t("每行一个域名，也支持逗号分隔。")} rows={5} value={String(form[field])} disabled={pending} onChange={(event) => setField(field, event.target.value)} />{restoreButton}</div>;
   }
   const secret = field === "ldc_key" || field === "tron_api_key";
-  const numeric = field === "ldc_rate" || field === "tron_trx_ratio" || field === "tron_window_minutes" || field.includes("bytes") || field === "max_consecutive_failures" || field === "cache_flush_dirty_threshold";
+  const numeric = field === "ldc_rate" || field.includes("bytes") || field === "max_consecutive_failures" || field === "cache_flush_dirty_threshold" || String(field) === "tron_trx_ratio" || String(field) === "tron_window_minutes";
   return <div className="workspace-field-with-action"><ControlInput label={label} type={secret ? "password" : "text"} inputMode={numeric ? "decimal" : undefined} autoComplete={secret ? "new-password" : undefined} hint={secret ? t("已保存的密钥以圆点显示；修改以替换，清空以删除。") : undefined} value={String(form[field])} disabled={pending} onChange={(event) => setField(field, event.target.value)} />{restoreButton}</div>;
 }
 

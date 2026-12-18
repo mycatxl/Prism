@@ -24,7 +24,7 @@ Prism 按 GPL-3.0-or-later 发行，完整条款见 `LICENSE`。派生源码保�
 - 覆盖范围窄：它唯一不可替代的收益是 SSR 存量、Snell v1–v3、kcptun 与 VLESS XHTTP 这几类。
 - `with_mihomo` 构建标签的接缝保留在代码中，但该标签不属于任何默认构建。
 
-前端依赖由 `internal/api/web/package-lock.json` 锁定。此文件记录主要继承来源；发布构建须同时提供对应源码、构建方法及实际构建包含的依赖许可材料。
+前端依赖由 `internal/api/web/package-lock.json` 锁定。发布许可附件由生产 bundler 的模块图生成，包含实际打入 WebUI 的每个依赖版本、许可标识及其许可/版权文本；生成的逐文件 SHA-256 清单随附件提供。
 
 ## world-atlas（世界地图边界，随仓库分发）
 

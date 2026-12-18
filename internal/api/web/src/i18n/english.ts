@@ -18,7 +18,7 @@ let english: Promise<void> | null = null;
 /** Resolves once the English map is in i18next's store; a no-op after the first call. */
 export function ensureEnglish(): Promise<void> {
   english ??= import("./translations").then((module) => {
-    i18next.addResourceBundle("en-US", "translation", { ...module.EN_TRANSLATIONS }, true, true);
+    i18next.addResourceBundle("en-US", "translation", { ...module.EN_TRANSLATIONS }, false, true);
   });
   return english;
 }

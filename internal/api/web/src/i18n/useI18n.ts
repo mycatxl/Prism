@@ -33,7 +33,7 @@ export function useI18n(): I18nContextValue {
       locale,
       isEnglish: isEnglishLocale(locale),
       setLocale,
-      t: (text, options) => t(text, options),
+      t: (text, options) => options === undefined ? t(text) : t(text, options),
     }),
     [locale, setLocale, t],
   );

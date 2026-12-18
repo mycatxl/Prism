@@ -1,9 +1,7 @@
-import { RefreshCw } from "lucide-react";
-import { ControlButton, WorkspaceCard } from "../../../components/control-plane";
+import { WorkspaceCard } from "../../../components/control-plane";
 import { useI18n } from "../../../i18n";
 import { cn } from "../../../lib/cn";
 import { formatDateTime } from "../../../lib/time";
-import { checkOutcomeLabel } from "../../intel/checkPresentation";
 import type { IntelNodeDetail } from "./api";
 import type { NodeSummary } from "../types";
 
@@ -16,7 +14,7 @@ import type { NodeSummary } from "../types";
 
 const MAX_EVENTS = 12;
 
-export type NodeEventLevel = "neutral" | "signal" | "live" | "warn" | "alert";
+export type NodeEventLevel = "neutral" | "live" | "warn" | "alert";
 
 type NodeEvent = {
   atMs: number;
@@ -26,26 +24,15 @@ type NodeEvent = {
 
 const DOT_CLASS: Record<NodeEventLevel, string> = {
   neutral: "",
-  signal: "workspace-status-dot--signal",
   live: "workspace-status-dot--live",
   warn: "workspace-status-dot--warn",
   alert: "workspace-status-dot--alert",
 };
 
-/** The check outcome's event level mirrors the badge tone the console already uses. */
-const OUTCOME_LEVEL: Record<string, NodeEventLevel> = {
-  available: "signal",
-  blocked: "alert",
-  region_limited: "warn",
-  captcha: "warn",
-  error: "alert",
-  unknown: "neutral",
-};
-
 /**
- * buildNodeEvents assembles the merged, newest-first list from the two sources
- * that actually carry times: the intel report (history + checks) and the node
- * record's probe stamps. An absent source simply contributes nothing.
+ * buildNodeEvents assembles the merged, newest-first timeline from egress
+ * history and the node record's own probe stamps. Current service availability
+ * is shown separately from historical events.
  */
 function buildNodeEvents(
   node: NodeSummary,
@@ -64,19 +51,6 @@ function buildNodeEvents(
         entry.family === 6
           ? translate("出口 IPv6 记录为 {{ip}}", { ip: entry.ip })
           : translate("出口 IP 记录为 {{ip}}", { ip: entry.ip }),
-    });
-  }
-
-  for (const check of intel?.checks ?? []) {
-    const atMs = Math.round(check.observed_at_ns / 1_000_000);
-    if (!atMs || !check.check_id) continue;
-    events.push({
-      atMs,
-      level: OUTCOME_LEVEL[check.outcome] ?? "neutral",
-      text: translate("检测 {{check}}：{{outcome}}", {
-        check: check.check_id,
-        outcome: translate(checkOutcomeLabel(check.check_id, check.outcome)),
-      }),
     });
   }
 
@@ -124,35 +98,15 @@ function buildNodeEvents(
 export function NodeEventsPanel({
   node,
   intel,
-  intelUnavailable,
-  isFetchingIntel,
-  onRetryIntel,
 }: {
   node: NodeSummary;
   intel: IntelNodeDetail | undefined;
-  /** True when the intel report failed: the record events still show, with a retry. */
-  intelUnavailable: boolean;
-  isFetchingIntel: boolean;
-  onRetryIntel: () => void;
 }) {
   const { t } = useI18n();
   const events = buildNodeEvents(node, intel, t);
 
   return (
-    <WorkspaceCard
-      title={t("最近事件")}
-      actions={
-        <ControlButton
-          variant="ghost"
-          size="icon"
-          aria-label={t("刷新")}
-          isDisabled={isFetchingIntel}
-          onPress={onRetryIntel}
-        >
-          <RefreshCw size={15} aria-hidden className={isFetchingIntel ? "animate-spin" : undefined} />
-        </ControlButton>
-      }
-    >
+    <WorkspaceCard title={t("最近事件")}>
       <div className="space-y-2">
         <ul className="divide-y divide-rule-faint">
           {events.map((event, index) => (
@@ -167,11 +121,6 @@ export function NodeEventsPanel({
         </ul>
         {events.length === 0 && (
           <p className="py-2 text-sm text-ink-faint">{t("暂无事件记录")}</p>
-        )}
-        {intelUnavailable && (
-          <p className="text-xs text-ink-faint">
-            {t("检测记录暂不可用，已仅显示节点自身记录。")}
-          </p>
         )}
       </div>
     </WorkspaceCard>

@@ -86,8 +86,10 @@ func TestNodeOperationalFiltersRejectInvalidValues(t *testing.T) {
 	for _, query := range []string{
 		"latency_min=-1", "latency_max=NaN", "latency_max=Inf", "latency_max=bad",
 		"latency_max=3600001", "latency_max=1e100", "latency_max=0x10",
+		"latency_max=0x1p7", "latency_max=1_50", "latency_min=-0", "latency_min=%2B50",
 		"latency_min=300&latency_max=150", "latency_min=150&latency_max=150",
-		"has_egress_ip=maybe", "region=Japan",
+		"has_egress_ip=maybe", "region=Japan", "country=J", "country=JPN", "country=12",
+		"has_egress_ip=false&egress_ip=203.0.113.1",
 	} {
 		for _, path := range []string{"/api/v1/nodes?", "/api/v1/nodes/export?format=csv&"} {
 			t.Run(path+query, func(t *testing.T) {
@@ -97,5 +99,13 @@ func TestNodeOperationalFiltersRejectInvalidValues(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestSavedNodeExportRejectsContradictoryEgressFilters(t *testing.T) {
+	noEgress := false
+	_, err := (exportNodeFilter{HasEgressIP: &noEgress, EgressIP: "203.0.113.1"}).toNodeFilters()
+	if err == nil {
+		t.Fatal("a saved export accepted contradictory egress conditions")
 	}
 }

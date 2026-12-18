@@ -82,7 +82,8 @@ func newIntelSettingsForTest(t *testing.T, engine *state.StateEngine) (*intel.Se
 func newIntelChecksForTest(t *testing.T) (*intel.Service, *checks.Engine) {
 	t.Helper()
 	checkEngine := checks.NewEngine(checks.Options{Logf: func(string, ...any) {}})
-	return newIntelServiceWithSurfaces(t, nil, checkEngine), checkEngine
+	intelSvc := newIntelServiceWithSurfaces(t, nil, checkEngine)
+	return intelSvc, checkEngine
 }
 
 func findProviderStatus(statuses []providers.ProviderStatus, id string) (providers.ProviderStatus, bool) {

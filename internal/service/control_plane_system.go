@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/netip"
 	"slices"
 	"strings"
@@ -71,6 +72,10 @@ func forbidden(msg string) *ServiceError {
 	return &ServiceError{Code: "FORBIDDEN", Message: msg}
 }
 
+func unavailable(msg string) *ServiceError {
+	return &ServiceError{Code: "UNAVAILABLE", Message: msg}
+}
+
 func internal(msg string, err error) *ServiceError {
 	return &ServiceError{Code: "INTERNAL", Message: msg, Err: err}
 }
@@ -119,10 +124,16 @@ type ControlPlaneService struct {
 	Logf              func(string, ...any)
 	AlertNotifier     *alerting.Notifier
 	PaymentURLChecker *PaymentURLChecker
+	TRXRateClient     *http.Client
+	trxRateFetcher    trxRateFetcher
+	trxRateMu         sync.Mutex
 	depositScanMu     sync.Mutex
 	configMu          sync.Mutex
-	configVersion     int
-	endpointMu        sync.RWMutex
+	// Keep template updates and their subscription/key publication in order.
+	// Otherwise a delayed apply_to_existing could undo a later emergency stop.
+	planWriteMu   sync.Mutex
+	configVersion int
+	endpointMu    sync.RWMutex
 	// keyCreateMu serialises the "read the key count, then insert" pair in
 	// CreateAccessKey. The check and the insert are two statements, so two
 	// creations arriving together can both pass the check and then both
@@ -258,6 +269,8 @@ var runtimeConfigAllowedFields = map[string]bool{
 	"ldc_rate": true, "ldc_notify_url": true, "ldc_return_url": true,
 	"tron_deposit_enabled": true, "tron_address": true, "tron_api_key": true,
 	"tron_usdt_contract": true, "tron_trx_enabled": true, "tron_trx_ratio": true,
+	"tron_trx_rate_source": true,
+	"tron_trx_rate":        false, "tron_trx_rate_observed_at_ns": false, "tron_trx_rate_valid_until_ns": false,
 	"tron_window_minutes": true,
 }
 
@@ -325,6 +338,12 @@ func parseRuntimeConfigPatch(patchJSON json.RawMessage, out *config.RuntimeConfi
 		}
 		if (key == "ldc_rate" || key == "tron_trx_ratio") && !exactPaymentRateJSON(raw) {
 			return invalidArg(key + ": must be a positive decimal up to 1000000 that retains its exact value when stored")
+		}
+		if key == "tron_trx_rate_source" {
+			var source string
+			if err := json.Unmarshal(raw, &source); err != nil || (source != "market" && source != "fixed") {
+				return invalidArg("tron_trx_rate_source: must be market or fixed")
+			}
 		}
 	}
 

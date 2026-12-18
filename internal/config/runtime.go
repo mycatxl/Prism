@@ -22,6 +22,10 @@ type RuntimeConfig struct {
 	TronUSDTContract         string  `json:"tron_usdt_contract"`
 	TronTRXEnabled           bool    `json:"tron_trx_enabled"`
 	TronTRXRatio             float64 `json:"tron_trx_ratio"`
+	TronTRXRateSource        string  `json:"tron_trx_rate_source"`
+	TronTRXRate              float64 `json:"tron_trx_rate,omitempty"`
+	TronTRXRateObservedAtNs  int64   `json:"tron_trx_rate_observed_at_ns,omitempty"`
+	TronTRXRateValidUntilNs  int64   `json:"tron_trx_rate_valid_until_ns,omitempty"`
 	TronWindowMinutes        int     `json:"tron_window_minutes"`
 
 	// Request log

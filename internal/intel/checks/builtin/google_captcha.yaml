@@ -1,22 +1,19 @@
 # 校准状态：2026-09-25 用真实响应校准（本机经日本数据中心代理采集）；
-# 2026-10-02 复核并下调 max_body_bytes（流量成本）。
+# 2026-10-02 曾下调 max_body_bytes（流量成本）。离线规则复核区分了结构化搜索结果、
+# 429 或 Location 中的 /sorry/；普通结果正文可能引用挑战词，不足以单独判作拒绝。
 #
-# 实测 https://www.google.com/search?q=prism&hl=en（不跟随重定向）返回 200，且没有 /sorry/ 跳转，
-# 因此 429 或 Location 含 /sorry/ => captcha、200 => available 的判定成立，逻辑不变。
-# 本轮未观测到 429/挑战页，保留现有分支。
-#
-# 流量成本（2026-10-02 实测，同一出口）：本规则只读状态码和 Location 响应头，
-# 没有 body 匹配器，正文一个字节都不用。而实测正文约 92 KB，
-# max_body_bytes: 262144 会把它整段读完（实测 94492 字节）。下调到 8192 后实测只读 8193 字节，
-# 判定结果不变（响应头不受该上限影响），每个节点每次省约 84 KiB。
+# 搜索结果正文可能引用挑战词，因此这些普通文字本身不构成挑战信号。
+# 有确定性的挑战依据是 429 和 Location 中的 /sorry/；200 页面需具备可辨识的搜索结果结构。
 id: google_captcha
-version: 1
+# Availability is HTTP 200 with actual search results; empty and generic error
+# responses remain unknown.
+version: 2
 name: Google Search
 category: search
 enabled: true
 ttl: 12h
 timeout: 10s
-calibrated: 'calibrated 2026-09-25 (real 200 without a /sorry/ redirect on google.com/search); max_body_bytes trimmed to 8192 on 2026-10-02 (body is unused by the outcomes)'
+calibrated: 'Reachability semantics: successful Google home response with search capability data is available; explicit region blocks and challenges take precedence'
 steps:
   - id: search
     request:
@@ -32,8 +29,8 @@ outcomes:
     outcome: captcha
   - when: {step: search, header_regex: {Location: "/sorry/"}}
     outcome: captcha
-  - when: {step: search, status_in: [200]}
+  - when: {step: search, status_in: [200], body_regex: '(?s)<html[^>]*>.*(?:id="rso"|data-ved=|class="MjjYud")'}
     outcome: available
-  - when: {step: search, error: timeout}
+  - when: {step: search, error: any}
     outcome: error
 default: unknown

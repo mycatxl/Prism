@@ -6,6 +6,9 @@ import "strings"
 // remain authoritative on restart, including intentionally removed credentials.
 func (c *RuntimeConfig) SeedPaymentConfig(env *EnvConfig) {
 	if c.PaymentConfigInitialized {
+		if c.TronTRXRateSource == "" {
+			c.TronTRXRateSource = "market"
+		}
 		return
 	}
 	if env != nil {
@@ -48,13 +51,16 @@ func (c *RuntimeConfig) SeedPaymentConfig(env *EnvConfig) {
 	if c.TronTRXRatio == 0 {
 		c.TronTRXRatio = 1
 	}
+	if c.TronTRXRateSource == "" {
+		c.TronTRXRateSource = "market"
+	}
 	if c.TronWindowMinutes == 0 {
 		c.TronWindowMinutes = 15
 	}
 	c.PaymentConfigInitialized = true
 }
 
-// PublicView masks secrets without changing their database representation.
+// RuntimeConfigView masks secrets without changing their database representation.
 type RuntimeConfigView struct {
 	*RuntimeConfig
 	LDCKeySet                bool              `json:"ldc_key_set"`

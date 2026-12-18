@@ -24,12 +24,15 @@ import { useI18n } from "../../i18n";
 import { formatBytes } from "../../lib/bytes";
 import { formatApiErrorMessage } from "../../lib/error-message";
 import { formatMicro, formatMicroCompact, parseAmountToMicro } from "../../lib/money";
+import { MAX_DURATION_DAYS, parseIntegerInput } from "../../lib/numbers";
 import { adminPlansQueryKey, createPlan, deletePlan, listPlans, updatePlan } from "./api";
 import { BITS_PER_MBPS, BYTES_PER_GB, exactUnitsText, unitsToBase } from "./plan-units";
-import type { AdminPlan, PlanPatch, PlanStatus, PlanWrite } from "./types";
+import { changedPlanFields } from "./plan-write";
+import type { AdminPlan, PlanStatus, PlanWrite } from "./types";
 
 const PERIOD_OPTIONS = ["month", "week", "day", "30d", "90d", "365d", "once"] as const;
 type StatusFilter = "all" | PlanStatus;
+type VisibilityFilter = "all" | "public" | "hidden";
 
 function periodLabel(period: string, t: (text: string, values?: Record<string, unknown>) => string): string {
   switch (period) {
@@ -55,6 +58,7 @@ export function PlansPage() {
   const { toasts, showToast, dismissToast } = useToast();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [visibilityFilter, setVisibilityFilter] = useState<VisibilityFilter>("all");
   const [formOpen, setFormOpen] = useState(false);
   const [editingPlan, setEditingPlan] = useState<AdminPlan | null>(null);
   const [selected, setSelected] = useState<AdminPlan | null>(null);
@@ -68,14 +72,16 @@ export function PlansPage() {
     const needle = search.trim().toLowerCase();
     return plans.filter((plan) => {
       if (statusFilter !== "all" && plan.status !== statusFilter) return false;
+      if (visibilityFilter !== "all" && Boolean(plan.is_hidden) !== (visibilityFilter === "hidden")) return false;
       if (!needle) return true;
       return [plan.name, ...(plan.platforms ?? []), ...(plan.ip_tiers ?? [])].join(" ").toLowerCase().includes(needle);
     });
-  }, [plans, search, statusFilter]);
-  const filtersActive = search.trim() !== "" || statusFilter !== "all";
+  }, [plans, search, statusFilter, visibilityFilter]);
+  const filtersActive = search.trim() !== "" || statusFilter !== "all" || visibilityFilter !== "all";
   const clearFilters = () => {
     setSearch("");
     setStatusFilter("all");
+    setVisibilityFilter("all");
   };
   const refresh = () => void queryClient.invalidateQueries({ queryKey: adminPlansQueryKey });
 
@@ -141,6 +147,12 @@ export function PlansPage() {
               if (key === "all" || key === "active" || key === "disabled") setStatusFilter(key);
             }}
           />
+          <ControlSelect
+            label={t("展示范围")}
+            items={[{ id: "all", label: t("全部") }, { id: "public", label: t("公开") }, { id: "hidden", label: t("隐藏") }]}
+            selectedKey={visibilityFilter}
+            onSelectionChange={(key) => { if (key === "all" || key === "public" || key === "hidden") setVisibilityFilter(key); }}
+          />
         </div>
         <div className="workspace-command__actions">
           <Search size={14} aria-hidden />
@@ -150,6 +162,7 @@ export function PlansPage() {
       {filtersActive ? <div className="workspace-active-filters" aria-label={t("当前筛选")}>
         {search.trim() ? <FilterChip label={`${t("关键词")}: ${search.trim()}`} onRemove={() => setSearch("")} /> : null}
         {statusFilter !== "all" ? <FilterChip label={`${t("状态")}: ${statusFilter === "active" ? t("上架") : t("下架")}`} onRemove={() => setStatusFilter("all")} /> : null}
+        {visibilityFilter !== "all" ? <FilterChip label={`${t("展示范围")}: ${visibilityFilter === "hidden" ? t("隐藏") : t("公开")}`} onRemove={() => setVisibilityFilter("all")} /> : null}
       </div> : null}
 
       <WorkspaceCard headerless
@@ -172,7 +185,7 @@ export function PlansPage() {
               leading={<span className="workspace-platform-row__mark" aria-hidden>{plan.name.slice(0, 1).toUpperCase()}</span>}
               title={plan.name}
               subtitle={`${active ? t("上架") : t("下架")} · ${t("{{count}} 个活跃用户", { count: plan.active_user_count })}`}
-              facts={<><span>{t("价格")} {plan.price_micro > 0 ? <span className="readout">{formatMicro(plan.price_micro)}<small>USDT</small></span> : t("非卖品")}</span><span>{t("流量")} {plan.traffic_bytes > 0 ? <span className="readout">{trafficReadout(plan.traffic_bytes)}</span> : t("不限")}</span><span>{t("周期")} {periodLabel(plan.period || "month", t)}</span><span>{t("平台")} {platformText}</span></>}
+              facts={<>{plan.is_hidden ? <QueryBadge label={t("隐藏")} tone="warn" /> : null}<span>{t("价格")} {plan.price_micro > 0 ? <span className="readout">{formatMicro(plan.price_micro)}<small>USDT</small></span> : t("非卖品")}</span><span>{t("流量")} {plan.traffic_bytes > 0 ? <span className="readout">{trafficReadout(plan.traffic_bytes)}</span> : t("不限")}</span><span>{t("周期")} {periodLabel(plan.period || "month", t)}</span><span>{t("平台")} {platformText}</span></>}
               status={<StatusMark tone={active ? "signal" : "alert"} label={active ? t("上架") : t("下架")} />}
               action={<ArrowRight size={14} aria-hidden />}
             />;
@@ -204,6 +217,7 @@ export function PlansPage() {
           <div className="workspace-platform-inspector__identity"><span className="workspace-platform-row__mark" aria-hidden>{selected.name.slice(0, 1).toUpperCase()}</span><div><strong>{selected.name}</strong><code>{selected.id}</code></div><StatusMark tone={selected.status === "active" ? "signal" : "alert"} label={selected.status === "active" ? t("上架") : t("下架")} /></div>
           <dl className="workspace-detail-facts">
             <DetailFact label={t("价格")} value={selected.price_micro > 0 ? <span className="readout">{formatMicro(selected.price_micro)}<small>USDT</small></span> : t("非卖品")} mono />
+            <DetailFact label={t("展示范围")} value={selected.is_hidden ? t("隐藏") : t("公开")} />
             <DetailFact label={t("流量配额")} value={selected.traffic_bytes > 0 ? <span className="readout">{trafficReadout(selected.traffic_bytes)}</span> : t("不限")} mono />
             <DetailFact label={t("重置周期")} value={periodLabel(selected.period || "month", t)} />
             <DetailFact label={t("有效天数")} value={selected.duration_days > 0 ? `${selected.duration_days} ${t("天")}` : t("永久有效")} mono />
@@ -221,6 +235,7 @@ export function PlansPage() {
 
       <InspectorDrawer
         open={formOpen}
+        dismissible={!formPending}
         onOpenChange={(open) => { if (!open && !formPending) { setFormOpen(false); setEditingPlan(null); } }}
         title={editingPlan ? t("编辑套餐") : t("新建套餐")}
         eyebrow={t("Administrator action")}
@@ -273,6 +288,7 @@ function PlanFormContent({ initialPlan, onPendingChange, onSuccess }: { initialP
   const [durationDays, setDurationDays] = useState(String(initialPlan?.duration_days ?? 30));
   const [price, setPrice] = useState(initialPlan && initialPlan.price_micro > 0 ? formatMicroCompact(initialPlan.price_micro) : "");
   const [status, setStatus] = useState<PlanStatus>(initialPlan?.status || "active");
+  const [isHidden, setIsHidden] = useState(initialPlan?.is_hidden ?? false);
   const [applyToExisting, setApplyToExisting] = useState(false);
 
   const saveMutation = useMutation({
@@ -283,23 +299,35 @@ function PlanFormContent({ initialPlan, onPendingChange, onSuccess }: { initialP
       const ipTiers = ipTiersRaw.split(",").map((value) => value.trim()).filter(Boolean);
       const priceMicro = price.trim() === "" ? 0 : parseAmountToMicro(price);
       if (priceMicro === null) throw new Error(t("价格最多六位小数，留空表示不对外出售。"));
+      if (priceMicro > 1_000_000_000_000) throw new Error(t("套餐价格不能超过 1000000 USDT。"));
+      const trafficBytes = trafficBytesExact ?? unitsToBase(trafficGB, BYTES_PER_GB);
+      const bandwidthBps = bandwidthBpsExact ?? unitsToBase(maxBandwidthMbps, BITS_PER_MBPS);
+      if (trafficBytes === null || bandwidthBps === null || !Number.isSafeInteger(trafficBytes) || !Number.isSafeInteger(bandwidthBps) || trafficBytes < 0 || bandwidthBps < 0) {
+        throw new Error(t("流量和带宽必须是可精确保存的非负数。"));
+      }
+      const concurrency = parseIntegerInput(maxConcurrent);
+      const rps = parseIntegerInput(maxRps);
+      const keys = parseIntegerInput(maxKeys);
+      if (concurrency === null || rps === null || keys === null) throw new Error(t("并发、RPS 和密钥数必须是有效的非负整数。"));
+      const duration = parseIntegerInput(durationDays, 1, MAX_DURATION_DAYS);
+      if (duration === null) throw new Error(t("有效天数必须为 1–36500 的整数。"));
       const payload: PlanWrite = {
         name: trimmedName,
         platforms,
         ip_tiers: ipTiers,
-        traffic_bytes: trafficBytesExact ?? unitsToBase(trafficGB, BYTES_PER_GB),
+        traffic_bytes: trafficBytes,
         period: period.trim() || "month",
-        max_concurrent: Math.max(0, Number(maxConcurrent) || 0),
-        max_rps: Math.max(0, Number(maxRps) || 0),
-        max_bandwidth_bps: bandwidthBpsExact ?? unitsToBase(maxBandwidthMbps, BITS_PER_MBPS),
-        max_keys: Math.max(0, Number(maxKeys) || 0),
-        duration_days: Math.max(0, Number(durationDays) || 0),
+        max_concurrent: concurrency,
+        max_rps: rps,
+        max_bandwidth_bps: bandwidthBps,
+        max_keys: keys,
+        duration_days: duration,
         price_micro: priceMicro,
+        is_hidden: isHidden,
         status,
       };
       if (initialPlan) {
-        const patch: PlanPatch = { ...payload, apply_to_existing: applyToExisting };
-        return updatePlan(initialPlan.id, patch);
+        return updatePlan(initialPlan.id, changedPlanFields(initialPlan, payload, applyToExisting));
       }
       return createPlan(payload);
     },
@@ -313,7 +341,7 @@ function PlanFormContent({ initialPlan, onPendingChange, onSuccess }: { initialP
 
   return (
     <>
-      <form id="plan-form" className="workspace-form-stack" onSubmit={(event) => { event.preventDefault(); saveMutation.mutate(); }}>
+      <form id="plan-form" className="workspace-form-stack" onSubmit={(event) => { event.preventDefault(); if (!saveMutation.isPending) saveMutation.mutate(); }}>
         <div className="workspace-form-grid">
           <ControlInput label={t("套餐名称")} value={name} onChange={(event) => setName(event.target.value)} placeholder={t("输入套餐名称，如 标准订阅")} />
           <ControlSelect
@@ -330,8 +358,17 @@ function PlanFormContent({ initialPlan, onPendingChange, onSuccess }: { initialP
           />
         </div>
         <section className="workspace-form-section"><span className="workspace-eyebrow">{t("平台与网络")}</span><ControlInput label={t("适用平台 (可选，多个逗号分隔)")} hint={t("留空允许所有平台") } value={platformsRaw} onChange={(event) => setPlatformsRaw(event.target.value)} placeholder={t("例如 openai, anthropic")} /><ControlInput label={t("IP 类型与纯净度 (可选，多个逗号分隔)")} hint={t("格式为 类型:纯净度") } value={ipTiersRaw} onChange={(event) => setIpTiersRaw(event.target.value)} placeholder={t("例如 residential:clean")} /></section>
-        <section className="workspace-form-section"><span className="workspace-eyebrow">{t("配额与限制")}</span><div className="workspace-form-grid"><ControlInput label={t("周期流量配额 (GB)")} hint={t("填 0 为不限制流量")} type="number" min="0" value={trafficGB} onChange={(event) => { setTrafficGB(event.target.value); setTrafficBytesExact(null); }} /><ControlInput label={t("默认有效天数")} hint={t("填 0 为永久有效")} type="number" min="0" value={durationDays} onChange={(event) => setDurationDays(event.target.value)} /><ControlInput label={t("最大并发数")} hint={t("0 为不限制")} type="number" min="0" value={maxConcurrent} onChange={(event) => setMaxConcurrent(event.target.value)} /><ControlInput label={t("最大 RPS")} hint={t("0 为不限制")} type="number" min="0" value={maxRps} onChange={(event) => setMaxRps(event.target.value)} /><ControlInput label={t("最大密钥数")} hint={t("0 为不限制")} type="number" min="0" value={maxKeys} onChange={(event) => setMaxKeys(event.target.value)} /><ControlInput label={t("最大带宽 (Mbps)")} hint={t("填 0 为不限制带宽")} type="number" min="0" value={maxBandwidthMbps} onChange={(event) => { setMaxBandwidthMbps(event.target.value); setBandwidthBpsExact(null); }} /></div></section>
-        <section className="workspace-form-section"><span className="workspace-eyebrow">{t("定价")}</span><ControlInput label={t("价格 (USDT)")} hint={t("留空表示非卖品，由运营方手动分配") } inputMode="decimal" value={price} onChange={(event) => setPrice(event.target.value)} placeholder="0.000000" className="font-mono" /></section>
+        <section className="workspace-form-section"><span className="workspace-eyebrow">{t("配额与限制")}</span><div className="workspace-form-grid"><ControlInput label={t("周期流量配额 (GB)")} hint={t("填 0 为不限制流量")} type="number" min="0" step="any" value={trafficGB} onChange={(event) => { setTrafficGB(event.target.value); setTrafficBytesExact(null); }} /><ControlInput label={t("默认有效天数")} hint={t("有效天数必须为 1–36500 的整数。")} type="number" min="1" max={MAX_DURATION_DAYS} value={durationDays} onChange={(event) => setDurationDays(event.target.value)} /><ControlInput label={t("最大并发数")} hint={t("0 为不限制")} type="number" min="0" value={maxConcurrent} onChange={(event) => setMaxConcurrent(event.target.value)} /><ControlInput label={t("最大 RPS")} hint={t("0 为不限制")} type="number" min="0" value={maxRps} onChange={(event) => setMaxRps(event.target.value)} /><ControlInput label={t("最大密钥数")} hint={t("0 为不限制")} type="number" min="0" value={maxKeys} onChange={(event) => setMaxKeys(event.target.value)} /><ControlInput label={t("最大带宽 (Mbps)")} hint={t("填 0 为不限制带宽")} type="number" min="0" step="any" value={maxBandwidthMbps} onChange={(event) => { setMaxBandwidthMbps(event.target.value); setBandwidthBpsExact(null); }} /></div></section>
+        <section className="workspace-form-section">
+          <span className="workspace-eyebrow">{t("定价与展示")}</span>
+          <ControlInput label={t("价格 (USDT)")} hint={t("留空表示非卖品，由运营方手动分配")} inputMode="decimal" value={price} onChange={(event) => setPrice(event.target.value)} placeholder="0.000000" className="font-mono" />
+          <ControlSwitch
+            label={t("隐藏套餐")}
+            isSelected={isHidden}
+            onChange={setIsHidden}
+            hint={t("不在购买套餐页展示，也不接受直接购买；管理员和邀请码仍可分配，已有订阅仍可按约定价格续费。")}
+          />
+        </section>
         {initialPlan ? <ControlSwitch isSelected={applyToExisting} onChange={setApplyToExisting} label={t("同步应用到存量订阅")} hint={t("开启后，该套餐已有的用户订阅将立即同步应用最新配置")} /> : null}
         {saveMutation.isError ? <p className="workspace-form-error">{formatApiErrorMessage(saveMutation.error, t)}</p> : null}
       </form>

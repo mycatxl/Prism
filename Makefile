@@ -26,7 +26,7 @@ LDFLAGS := -s -w \
   -X prism/internal/buildinfo.BuildTime=$(BUILD_TIME) \
   -X prism/internal/buildinfo.Tags=$(subst $(space),$(comma),$(BUILD_TAGS))
 
-.PHONY: build web web-deps backend test test-race test-web test-live test-slop test-ui capacity lint lint-go protocol-matrix coverage coverage-gate verify smoke init start clean
+.PHONY: build web web-deps backend test test-race test-web test-live test-smoke-fixtures test-slop test-ui capacity lint lint-go protocol-matrix coverage coverage-gate release-version-check verify smoke init start clean
 
 # The Go binary embeds the console bundle (internal/api/webui.go is
 # //go:embed all:web/dist), so the frontend has to exist before ./cmd/prism is
@@ -109,12 +109,20 @@ capacity:
 	# the normal verify target stays fast.
 	$(GO) test -tags '$(BUILD_TAGS)' -run 'Capacity' -count=1 -v ./internal/platform/... ./internal/routing/... ./internal/topology/...
 
-verify: lint test test-race protocol-matrix coverage-gate test-web test-live
+release-version-check:
+	python3 -B scripts/check-release-version.py
+
+verify: release-version-check lint test test-race protocol-matrix coverage-gate test-web test-live test-smoke-fixtures
 
 # No external network or existing installation: adversarial acceptance-client
 # checks. The real-binary integration runs inside the disposable smoke fixture.
 test-live:
 	python3 -B -m unittest discover -s scripts -p test_live_acceptance.py -v
+
+# Regression tests for the local TLS fixtures embedded in smoke.sh. These
+# reproduce interrupted handshakes and ensure each fixture accepts a later client.
+test-smoke-fixtures:
+	python3 -B -m unittest discover -s scripts -p test_smoke_fixtures.py -v
 
 # End-to-end smoke test: boots the built binary against a throw-away
 # environment (temporary state/cache/log directories, a generated admin account

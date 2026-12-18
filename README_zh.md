@@ -2,7 +2,7 @@
 
 # Prism
 
-**本次发布版本：v0.5.0** · 容器镜像：`ghcr.io/mycatxl/prism:0.5.0`
+**本次发布版本：v0.6.0** · 容器镜像：`ghcr.io/mycatxl/prism:0.6.0`
 
 Prism 是集单端口代理路由与多租户管理于一体的服务。它统一管理上游节点、平台路由和账号粘性租约，提供 HTTP/HTTPS 转发、SOCKS5 及反向代理接入，并内置面向管理员和租户的 Web 控制台。
 
@@ -25,7 +25,7 @@ Default 平台不设置最低纯净分，但仍要求当前有效评分及其他
 需要 Go **1.27.0+**、Node.js **22.12.0+**、npm 和 make。构建过程会安装前端依赖、打包控制台，并将其嵌入 Go 二进制。
 
 ```bash
-make build VERSION=v0.5.0
+make build VERSION=v0.6.0
 ./bin/prism init --admin-username admin
 ./bin/prism run
 ```
@@ -44,7 +44,7 @@ cp docker-compose.yml.example docker-compose.yml
 选择镜像来源：
 
 - **从当前源码构建：**保留 `build:`，执行 `docker compose build`。
-- **使用已发布镜像：**删除整个 `build:` 配置块，保留 `image: ghcr.io/mycatxl/prism:0.5.0`，待该版本发布后执行 `docker compose pull`。
+- **使用已发布镜像：**删除整个 `build:` 配置块，保留 `image: ghcr.io/mycatxl/prism:0.6.0`，待该版本发布后执行 `docker compose pull`。
 
 随后在共用的状态卷中初始化一次，再启动服务：
 
@@ -55,7 +55,7 @@ docker compose up -d
 
 保存生成的管理员密码，在 `http://127.0.0.1:2260/ui/` 登录。容器入口脚本准备目录并以 `prism` 用户运行，不会自动创建管理员。初始化容器中的 `/tmp/.env` 是临时文件，运行服务所需的配置 token 由宿主机 `.env` 提供。启动校验仍要求此 token，但它不能用于代理流量鉴权。
 
-示例将宿主机 2260 端口绑定到回环地址，并通过命名卷保存状态、缓存和日志。Git 发布标签为 `v0.5.0`，对应容器标签为 `0.5.0`，不带 `v` 前缀。
+示例将宿主机 2260 端口绑定到回环地址，并通过命名卷保存状态、缓存和日志。Git 发布标签为 `v0.6.0`，对应容器标签为 `0.6.0`，不带 `v` 前缀。
 
 ### 准备代理接入
 
@@ -93,7 +93,7 @@ SOCKS5 仅支持 TCP CONNECT。内嵌 **sing-box** 引擎支持 Shadowsocks、Tr
 
 HTTP 反代或普通 Cloudflare Tunnel 公开主机名用于管理 HTTP。HTTP CONNECT 与 SOCKS5 客户端需要直达 TCP 接入点或使用适合的 L4 路径。当前 Prism 不解析 PROXY protocol v1/v2；普通 L4 前置若替换 TCP 来源，也会丢失客户归因。可信 XFF、端口策略和防火墙示例见[入站指南](docs/INGRESS.md)。
 
-每个状态目录由一个 Prism 进程独占。SQLite 保存账号、订阅、用量和审计数据，并配有缓存库和情报库；密钥快照和连接注册表保存在进程内。目录锁阻止两个进程同时打开同一状态目录。v0.5.0 不提供共享状态集群、跨实例撤销或配额同步。
+每个状态目录由一个 Prism 进程独占。SQLite 保存账号、订阅、用量和审计数据，并配有缓存库和情报库；密钥快照和连接注册表保存在进程内。目录锁阻止两个进程同时打开同一状态目录。v0.6.0 不提供共享状态集群、跨实例撤销或配额同步。
 
 额外接入点可按需启用代理协议。`PRISM_ADMIN_LISTEN=host:port` 增加仅提供 `/ui/`、`/api/` 和 `/healthz` 的管理监听器；主监听器仍提供管理路由。
 
@@ -111,16 +111,16 @@ HTTP 反代或普通 Cloudflare Tunnel 公开主机名用于管理 HTTP。HTTP C
 
 ## 升级与恢复
 
-升级到 v0.5.0 前，应协调备份 **state.db、cache.db、intel.db 和 pepper**，并单独保存私有 `.env`、服务或容器配置及反向代理配置。详见[恢复指南](docs/RECOVERY.md)。保留现有存储卷和配置；升级时不执行 `init`，也不删除卷。
+升级到 v0.6.0 前，应协调备份 **state.db、cache.db、intel.db 和 pepper**，并单独保存私有 `.env`、服务或容器配置及反向代理配置。详见[恢复指南](docs/RECOVERY.md)。保留现有存储卷和配置；升级时不执行 `init`，也不删除卷。
 
-使用已发布镜像的部署，将镜像标签改为 `0.5.0` 后执行：
+使用已发布镜像的部署，待该版本发布后，将镜像标签改为 `0.6.0` 后执行：
 
 ```bash
 docker compose pull
 docker compose up -d
 ```
 
-源码部署执行 `make build VERSION=v0.5.0`，再按现有部署流程替换服务二进制。
+源码部署执行 `make build VERSION=v0.6.0`，再按现有部署流程替换服务二进制。
 
 唯一管理员丢失访问权时，先停止该部署并备份。在受保护的本地 Bash 终端中，使用该安装的实际状态和缓存路径、事件编号，新建恢复管理员：
 
@@ -139,7 +139,7 @@ unset PRISM_RECOVERY_PASSWORD
 ## 构建与验证
 
 ```bash
-make build VERSION=v0.5.0  # 前端包与服务二进制
+make build VERSION=v0.6.0  # 前端包与服务二进制
 make verify                # vet、测试、竞态、覆盖率、协议与前端检查
 make test-ui               # Chromium 界面检查，须先安装 Playwright Chromium
 make smoke                 # 一次性本地测试环境中的二进制端到端检查

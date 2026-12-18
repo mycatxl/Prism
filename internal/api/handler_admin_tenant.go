@@ -124,12 +124,26 @@ func HandleAdminCreatePlan(cp *service.ControlPlaneService) http.HandlerFunc {
 		if !requireSessionActor(w, actor) {
 			return
 		}
-		var in service.PlanInput
+		var in struct {
+			service.PlanInput
+			IsHidden json.RawMessage `json:"is_hidden"`
+		}
 		if err := DecodeBody(r, &in); err != nil {
 			writeDecodeBodyError(w, err)
 			return
 		}
-		plan, err := cp.CreatePlan(in, adminNowNs())
+		if len(in.IsHidden) > 0 {
+			switch string(bytes.TrimSpace(in.IsHidden)) {
+			case "true":
+				in.PlanInput.IsHidden = true
+			case "false":
+				in.PlanInput.IsHidden = false
+			default:
+				writeInvalidArgument(w, "is_hidden: must be a boolean")
+				return
+			}
+		}
+		plan, err := cp.CreatePlan(in.PlanInput, adminNowNs())
 		if err != nil {
 			writeServiceError(w, err)
 			return

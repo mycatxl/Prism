@@ -66,6 +66,9 @@ func validatePaymentConfig(c *config.RuntimeConfig) *ServiceError {
 	if c.TronWindowMinutes < 1 || c.TronWindowMinutes > 1440 {
 		return invalidArg("tron_window_minutes: must be between 1 and 1440")
 	}
+	if c.TronTRXRateSource != "market" && c.TronTRXRateSource != "fixed" {
+		return invalidArg("tron_trx_rate_source: must be market or fixed")
+	}
 	for _, v := range []struct{ name, value string }{{"ldc_gateway_url", c.LDCGatewayURL}, {"ldc_notify_url", c.LDCNotifyURL}, {"ldc_return_url", c.LDCReturnURL}} {
 		if v.value == "" {
 			continue

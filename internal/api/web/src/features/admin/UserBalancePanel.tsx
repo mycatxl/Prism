@@ -1,7 +1,7 @@
 import { ControlTable, ControlTableBody, ControlTableCell, ControlTableColumn, ControlTableNumericCell, ControlTableRow, ControlTableHead, ControlTableWrap, QueryBadge, WorkspaceCard } from "../../components/control-plane";
 import { EmptyState, ErrorState, LoadingState } from "../../components/ui/QueryState";
 import { useI18n } from "../../i18n";
-import { getCurrentLocale, isEnglishLocale } from "../../i18n/locale";
+import { formatNanosecondDateTime as formatNsTime } from "../../lib/time";
 import { formatApiErrorMessage } from "../../lib/error-message";
 import { formatMicro } from "../../lib/money";
 import { useUserBalance } from "./userBalance";
@@ -17,23 +17,6 @@ import type { AdminBalanceEntry } from "./types";
  * server refuses it without a note; the dialog asks for one and the ledger then
  * shows the note and the actor beside the amount.
  */
-
-const NANOS_PER_MILLI = 1_000_000;
-
-function formatNsTime(ns?: number | null): string {
-  if (!ns || ns <= 0) return "-";
-  const date = new Date(Math.round(ns / NANOS_PER_MILLI));
-  if (Number.isNaN(date.getTime())) return "-";
-  const locale = isEnglishLocale(getCurrentLocale()) ? "en-US" : "zh-CN";
-  return new Intl.DateTimeFormat(locale, {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(date);
-}
 
 /** reasonLabel names where a movement came from, in the reader's language. */
 function reasonLabel(reason: string, t: (text: string) => string): string {
@@ -100,8 +83,8 @@ export function UserBalanceLedgerPanel({ userId }: { userId: string }) {
             <ControlTableHead>
               <ControlTableColumn isRowHeader>{t("时间")}</ControlTableColumn>
               <ControlTableColumn>{t("来源")}</ControlTableColumn>
-              <ControlTableColumn className="text-right">{t("变动金额")}</ControlTableColumn>
-              <ControlTableColumn className="text-right">{t("变动后余额")}</ControlTableColumn>
+              <ControlTableColumn className="text-right">{t("变动金额 (USDT)")}</ControlTableColumn>
+              <ControlTableColumn className="text-right">{t("变动后余额 (USDT)")}</ControlTableColumn>
               <ControlTableColumn>{t("备注")}</ControlTableColumn>
             </ControlTableHead>
             <ControlTableBody>
@@ -119,10 +102,11 @@ export function UserBalanceLedgerPanel({ userId }: { userId: string }) {
                     <span className="readout">
                       {entry.delta_micro >= 0 ? "+" : ""}
                       {formatMicro(entry.delta_micro)}
+                      {" USDT"}
                     </span>
                   </ControlTableNumericCell>
                   <ControlTableNumericCell className="whitespace-nowrap text-xs">
-                    <span className="readout">{formatMicro(entry.balance_after_micro)}</span>
+                    <span className="readout">{formatMicro(entry.balance_after_micro)} USDT</span>
                   </ControlTableNumericCell>
                   <ControlTableCell
                     className="max-w-xs truncate text-xs text-ink-faint"

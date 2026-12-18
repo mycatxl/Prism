@@ -18,10 +18,10 @@ import {
 import { ToastContainer } from "../../components/control-plane";
 import { useToast } from "../../hooks/useToast";
 import { useI18n } from "../../i18n";
-import { getCurrentLocale, isEnglishLocale } from "../../i18n/locale";
 import { copyToClipboard } from "../../lib/clipboard";
 import { formatApiErrorMessage } from "../../lib/error-message";
 import { convertPaymentMicro, formatMicro, parseAmountToMicro } from "../../lib/money";
+import { formatNanosecondDateTime as formatNsDateTime } from "../../lib/time";
 import { meBalanceQueryKey, createLDCPay, getDepositInfo, getDepositIntents, getLDCInfo, openDeposit } from "./api";
 import type { DepositIntent } from "./types";
 
@@ -37,14 +37,6 @@ type AmountCheck =
   | { state: "above" }
   | { state: "credit" }
   | { state: "valid"; micro: number };
-
-function formatNsDateTime(ns?: number | null): string {
-  if (!ns || ns <= 0) return "-";
-  const date = new Date(Math.round(ns / NANOS_PER_MILLI));
-  if (Number.isNaN(date.getTime())) return "-";
-  const locale = isEnglishLocale(getCurrentLocale()) ? "en-US" : "zh-CN";
-  return new Intl.DateTimeFormat(locale, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(date);
-}
 
 function formatCountdown(seconds: number): string {
   const mm = Math.floor(seconds / 60);
@@ -130,6 +122,10 @@ export function DepositPage() {
   const minMicro = infoQuery.data?.min_micro ?? 1_000_000;
   const maxMicro = infoQuery.data?.max_micro ?? 0;
   const conversionRate = currency === "trx" ? (infoQuery.data?.trx_ratio ?? 0) : 1;
+  const rateExpiresAtNs = infoQuery.data?.trx_rate_valid_until_ns ?? 0;
+  const trxQuoteUsable = currency !== "trx" || (conversionRate > 0 && rateExpiresAtNs > nowNs);
+  const quoteExpired = currency === "trx" && !trxQuoteUsable;
+  const trxFixedRate = infoQuery.data?.trx_rate_source === "fixed";
 
   const amountCheck = useMemo<AmountCheck>(() => {
     const raw = amount.trim();
@@ -138,9 +134,10 @@ export function DepositPage() {
     if (micro === null) return { state: "format" };
     if (micro < minMicro) return { state: "below" };
     if (maxMicro > 0 && micro > maxMicro) return { state: "above" };
+    if (!trxQuoteUsable) return { state: "credit" };
     if (convertPaymentMicro(micro + 100, conversionRate) === null) return { state: "credit" };
     return { state: "valid", micro };
-  }, [amount, maxMicro, minMicro, conversionRate]);
+  }, [amount, maxMicro, minMicro, conversionRate, trxQuoteUsable]);
 
   const openMutation = useMutation({
     mutationFn: (amountMicro: number) => openDeposit(amountMicro, currency),
@@ -163,6 +160,7 @@ export function DepositPage() {
     amountCheck.state === "format" ? t("请输入有效金额，最多六位小数。")
     : amountCheck.state === "below" ? t("低于最小充值额")
     : amountCheck.state === "above" ? t("超过最大充值额 {{max}} {{currency}}", { max: formatMicro(maxMicro), currency: unit })
+    : amountCheck.state === "credit" && quoteExpired ? t("TRX 行情报价已过期，请刷新后重新报价。")
     : amountCheck.state === "credit" ? t("到账余额必须至少为 0.000001 USDT，且不得超过 1000000 USDT。")
     : null;
   const canSubmit = amountCheck.state === "valid" && !openMutation.isPending;
@@ -343,7 +341,11 @@ export function DepositPage() {
                     </ControlButton>
                   </div>
                   <dl className="workspace-detail-facts">
-                    {currency === "usdt" ? <DetailFact label={t("USDT 合约")} value={info.contract || "-"} mono /> : <DetailFact label={t("兑换比例")} value={`1 TRX = ${info.trx_ratio} USDT`} mono />}
+                    {currency === "usdt" ? <DetailFact label={t("USDT 合约")} value={info.contract || "-"} mono /> : <>
+                      <DetailFact label={t(trxFixedRate ? "固定报价" : "市场报价")} value={trxQuoteUsable ? `1 TRX = ${info.trx_ratio} USDT` : "—"} mono />
+                      <DetailFact label={t("报价有效期") } value={info.trx_rate_valid_until_ns > nowNs ? formatNsDateTime(info.trx_rate_valid_until_ns) : t("已过期，请刷新")} mono />
+                      <DetailFact label={t("到账余额单位")} value="USDT" mono />
+                    </>}
                     <DetailFact label={t("金额范围")} value={`${formatMicro(info.min_micro)} – ${formatMicro(info.max_micro)} ${unit}`} mono />
                     <DetailFact label={t("付款窗口")} value={formatWindow(info.window_secs, t)} />
                   </dl>
@@ -427,7 +429,8 @@ function ActiveDeposit({
         {intent.status === "pending" && secondsLeft > 0 ? <figure className="workspace-payment-qr"><QRCodeSVG value={intent.address} size={160} marginSize={4} title={t("收款地址二维码")} /><figcaption className="workspace-muted">{t("扫码填写地址后，请核对币种和精确金额。")}</figcaption></figure> : null}
         <dl className="workspace-detail-facts">
           <DetailFact label={t("到账余额")} value={`${formatMicro(intent.credit_micro ?? intent.amount_micro)} USDT`} mono />
-          <DetailFact label={t("兑换比例")} value={`1 ${(intent.currency ?? "usdt").toUpperCase()} = ${intent.rate ?? 1} USDT`} mono />
+          <DetailFact label={t(intent.currency === "trx" ? "锁定汇率 (USDT / TRX)" : "兑换比例")} value={`1 ${(intent.currency ?? "usdt").toUpperCase()} = ${intent.rate ?? 1} USDT`} mono />
+          {intent.currency === "trx" ? <DetailFact label={t("报价时间")} value={formatNsDateTime(intent.rate_observed_at_ns)} mono /> : null}
           <DetailFact label={t("充值单")} value={intent.id} mono />
           <DetailFact label={t("收款地址")} value={<CopyRow value={intent.address} label={t("复制")} onCopied={() => showToast("success", t("已复制"))} />} mono />
           <DetailFact label={(intent.currency ?? "usdt") === "trx" ? t("转账金额 (TRX)") : t("转账金额 (USDT)")} value={<CopyRow value={formatMicro(intent.amount_micro)} label={t("复制")} onCopied={() => showToast("success", t("已复制"))} />} mono />

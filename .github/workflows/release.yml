@@ -56,10 +56,14 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v7
 
+      - name: Validate tagged release version
+        if: github.event_name == 'push'
+        run: python3 -B scripts/check-release-version.py --version "$GITHUB_REF_NAME"
+
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: 24.24.0
           cache: npm
           cache-dependency-path: internal/api/web/package-lock.json
 
@@ -147,6 +151,56 @@ jobs:
           path: build/${{ env.OUTPUT_NAME }}
           retention-days: 1
 
+  package-legal-notices:
+    name: Package license notices
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      INPUT_VERSION: ${{ inputs.version }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js for bundled notices
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.24.0
+          cache: npm
+          cache-dependency-path: internal/api/web/package-lock.json
+
+      - name: Collect bundled WebUI license and notice texts
+        working-directory: ./internal/api/web
+        env:
+          PRISM_LICENSE_OUTPUT_DIR: ${{ github.workspace }}/build/legal/frontend
+        run: |
+          set -euo pipefail
+          npm ci
+          node scripts/collect-bundle-licenses.mjs
+
+      - name: Package license and third-party notices
+        run: |
+          set -euo pipefail
+          version="${INPUT_VERSION:-$GITHUB_REF_NAME}"
+          if [[ ! "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            echo "::error::invalid release version for license asset"
+            exit 1
+          fi
+          mkdir -p build/legal/LICENSES
+          cp LICENSE THIRD_PARTY_NOTICES.md build/legal/
+          cp LICENSES/Resin-MIT.txt LICENSES/sing-box-NOTICE.txt build/legal/LICENSES/
+          test -s build/legal/frontend/THIRD_PARTY_NOTICES.md
+          test -s build/legal/frontend/license-inventory.json
+          (cd build && zip -q -r "prism-${version}-license-notices.zip" legal)
+          unzip -t "build/prism-${version}-license-notices.zip"
+
+      - name: Upload license notice artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-license-notices
+          path: build/prism-*-license-notices.zip
+          retention-days: 1
+
   publish-release:
     name: Publish Release
     # Only a tag creates a release. A manual run stops once the artifacts are
@@ -154,7 +208,7 @@ jobs:
     if: github.event_name == 'push'
     # Same pin as the other jobs in this file: see the note at the top.
     runs-on: ubuntu-24.04
-    needs: build-binaries
+    needs: [build-binaries, package-legal-notices, docker]
     permissions:
       contents: write
     steps:
@@ -168,15 +222,16 @@ jobs:
           path: build
           merge-multiple: true
 
-      # Checksums for the archives, so a downloaded release can be verified
-      # before it is put in front of traffic. The file is written into build/,
-      # which the upload step below globs, so it goes up in the same draft.
+      # Checksums cover the five executable archives and the separate legal-notice archive.
       - name: Write checksums
         run: |
           set -euo pipefail
           cd build
-          sha256sum ./*.tar.gz ./*.zip > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          shopt -s nullglob
+          archives=(./*.tar.gz ./*.zip)
+          [[ ${#archives[@]} -eq 6 ]]
+          sha256sum "${archives[@]}" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
 
       - name: Check if Pre-release
         id: check_prerelease
@@ -292,9 +347,6 @@ jobs:
 
       - name: Give binaries execute permission
         run: chmod +x release-bin/linux/amd64/prism-linux-amd64 release-bin/linux/arm64/prism-linux-arm64
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4

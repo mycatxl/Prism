@@ -8,6 +8,7 @@ import (
 
 	"prism/internal/keys"
 	"prism/internal/model"
+	"prism/internal/state"
 )
 
 // The administrator's view of the accounts it manages.
@@ -120,6 +121,19 @@ func (s *ControlPlaneService) GetTenantUser(id string, nowNs int64) (AdminUserDe
 		return AdminUserDetail{}, err
 	}
 	detail := AdminUserDetail{AdminUserView: views[0]}
+	if detail.Subscription == nil {
+		latest, err := s.Engine.GetLatestUserSubscription(id)
+		if err != nil && !errors.Is(err, state.ErrNotFound) {
+			return AdminUserDetail{}, internal("read latest subscription", err)
+		}
+		if latest != nil && latest.Status == model.SubscriptionStatusSuspended {
+			paused, err := s.subscriptionViews([]model.UserSubscription{*latest})
+			if err != nil {
+				return AdminUserDetail{}, err
+			}
+			detail.Subscription = &paused[0]
+		}
+	}
 
 	keyRows, err := s.Engine.ListAccessKeysByUser(id)
 	if err != nil {

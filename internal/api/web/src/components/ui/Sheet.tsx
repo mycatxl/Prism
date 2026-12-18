@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { useRef } from "react";
 import { useI18n } from "../../i18n";
 import { cn } from "../../lib/cn";
+import { useDialogAnchor } from "../../hooks/useDialogAnchor";
 
 export function Sheet({ open, onOpenChange, title, description, children, footer, width = "md" }: {
   open: boolean;
@@ -16,13 +17,15 @@ export function Sheet({ open, onOpenChange, title, description, children, footer
 }) {
   const { t } = useI18n();
   const restoreFocusRef = useRef<HTMLElement | null>(null);
+  const anchorRef = useDialogAnchor();
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="workspace-drawer-overlay" />
         <Dialog.Content
+          ref={anchorRef}
           className={cn("workspace-sheet overlay-surface", `workspace-sheet--${width}`)}
-          data-placement="center"
+          data-placement="initial-center"
           {...(description ? {} : { "aria-describedby": undefined })}
           onOpenAutoFocus={() => {
             const active = document.activeElement;

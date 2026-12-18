@@ -456,6 +456,35 @@ func TestPatchRuntimeConfig_EgressTraceURLTakesEffect(t *testing.T) {
 	}
 }
 
+func TestPatchRuntimeConfig_BackfillsMarketRateSourceForInitializedLegacyConfig(t *testing.T) {
+	h := newPatchHarness(t)
+	legacy := config.NewDefaultRuntimeConfig()
+	legacy.PaymentConfigInitialized = true
+	legacy.TronTRXRateSource = ""
+	legacy.LDCRate = 1
+	legacy.TronTRXRatio = 1
+	legacy.TronWindowMinutes = 15
+	if err := h.engine.SaveSystemConfig(legacy, 1, time.Now().UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	h.runtimeCfg.Store(legacy)
+
+	updated, err := h.cp.PatchRuntimeConfig([]byte(`{"request_log_enabled":false}`))
+	if err != nil {
+		t.Fatalf("unrelated settings patch failed for legacy config: %v", err)
+	}
+	if updated.TronTRXRateSource != "market" || updated.RequestLogEnabled {
+		t.Fatalf("unexpected migrated config: source=%q request_log_enabled=%v", updated.TronTRXRateSource, updated.RequestLogEnabled)
+	}
+	persisted, _, err := h.engine.GetSystemConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.TronTRXRateSource != "market" || persisted.RequestLogEnabled {
+		t.Fatalf("backfilled config not persisted: %+v", persisted)
+	}
+}
+
 func TestPatchRuntimeConfig_RegistrationModeOverrideAndClear(t *testing.T) {
 	h := newPatchHarness(t)
 

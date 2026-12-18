@@ -74,37 +74,57 @@ const (
 
 // DepositIntentView is what the deposit page shows.
 type DepositIntentView struct {
-	Currency    string  `json:"currency"`
-	CreditMicro int64   `json:"credit_micro"`
-	Rate        float64 `json:"rate"`
-	Contract    string  `json:"contract"`
-	ID          string  `json:"id"`
-	AmountMicro int64   `json:"amount_micro"`
-	Status      string  `json:"status"`
-	Address     string  `json:"address"`
-	TxID        string  `json:"tx_id"`
-	CreatedAtNs int64   `json:"created_at_ns"`
-	ExpiresAtNs int64   `json:"expires_at_ns"`
-	HoldUntilNs int64   `json:"hold_until_ns"`
-	PaidAtNs    int64   `json:"paid_at_ns"`
+	Currency         string  `json:"currency"`
+	CreditMicro      int64   `json:"credit_micro"`
+	Rate             float64 `json:"rate"`
+	RateObservedAtNs int64   `json:"rate_observed_at_ns"`
+	RateValidUntilNs int64   `json:"rate_valid_until_ns"`
+	Contract         string  `json:"contract"`
+	ID               string  `json:"id"`
+	AmountMicro      int64   `json:"amount_micro"`
+	Status           string  `json:"status"`
+	Address          string  `json:"address"`
+	TxID             string  `json:"tx_id"`
+	CreatedAtNs      int64   `json:"created_at_ns"`
+	ExpiresAtNs      int64   `json:"expires_at_ns"`
+	HoldUntilNs      int64   `json:"hold_until_ns"`
+	PaidAtNs         int64   `json:"paid_at_ns"`
 }
 
 // DepositInfo describes whether deposits are available and on what terms.
 type DepositInfo struct {
-	TRXEnabled bool    `json:"trx_enabled"`
-	TRXRatio   float64 `json:"trx_ratio"`
-	Enabled    bool    `json:"enabled"`
-	Address    string  `json:"address"`
-	Contract   string  `json:"contract"`
-	MinMicro   int64   `json:"min_micro"`
-	MaxMicro   int64   `json:"max_micro"`
-	WindowSecs int64   `json:"window_secs"`
+	TRXEnabled          bool    `json:"trx_enabled"`
+	TRXRatio            float64 `json:"trx_ratio"`
+	TRXRateSource       string  `json:"trx_rate_source"`
+	TRXRateObservedAtNs int64   `json:"trx_rate_observed_at_ns"`
+	TRXRateValidUntilNs int64   `json:"trx_rate_valid_until_ns"`
+	Enabled             bool    `json:"enabled"`
+	Address             string  `json:"address"`
+	Contract            string  `json:"contract"`
+	MinMicro            int64   `json:"min_micro"`
+	MaxMicro            int64   `json:"max_micro"`
+	WindowSecs          int64   `json:"window_secs"`
 }
 
 func (s *ControlPlaneService) SelfDepositInfo() DepositInfo {
 	c := s.paymentConfig()
-	return DepositInfo{Enabled: c.TronDepositEnabled && c.TronAddress != "", Address: c.TronAddress, Contract: c.TronUSDTContract,
-		MinMicro: depositMinMicro, MaxMicro: depositMaxMicro, WindowSecs: int64(c.TronWindowMinutes) * 60, TRXEnabled: c.TronTRXEnabled, TRXRatio: c.TronTRXRatio}
+	info := DepositInfo{Enabled: c.TronDepositEnabled && c.TronAddress != "", Address: c.TronAddress, Contract: c.TronUSDTContract,
+		MinMicro: depositMinMicro, MaxMicro: depositMaxMicro, WindowSecs: int64(c.TronWindowMinutes) * 60, TRXEnabled: c.TronTRXEnabled,
+		TRXRatio: c.TronTRXRatio, TRXRateSource: c.TronTRXRateSource, TRXRateObservedAtNs: c.TronTRXRateObservedAtNs, TRXRateValidUntilNs: c.TronTRXRateValidUntilNs}
+	if c.TronTRXRateSource == "market" {
+		if quote, err := s.trxMarketRate(context.Background(), time.Now().UTC()); err == nil {
+			info.TRXRatio = quote.Rate
+			info.TRXRateObservedAtNs = quote.ObservedAt.UnixNano()
+			info.TRXRateValidUntilNs = quote.ValidUntil.UnixNano()
+		} else if info.TRXRateValidUntilNs <= time.Now().UnixNano() {
+			info.TRXRatio = 0
+		}
+	} else if quote, err := s.trxDepositRate(context.Background(), c, time.Now().UTC()); err == nil {
+		info.TRXRatio = quote.Rate
+		info.TRXRateObservedAtNs = quote.ObservedAt.UnixNano()
+		info.TRXRateValidUntilNs = quote.ValidUntil.UnixNano()
+	}
+	return info
 }
 
 // SelfDeposit opens an intent for wantMicro and returns the amount to pay.
@@ -146,9 +166,17 @@ func (s *ControlPlaneService) SelfDeposit(userID string, wantMicro int64, nowNs 
 		return DepositIntentView{}, err
 	}
 	rate := 1.0
+	observedAtNs := nowNs
+	quoteValidUntilNs := int64(0)
 	contract := c.TronUSDTContract
 	if currency == "trx" {
-		rate = c.TronTRXRatio
+		rateSnapshot, err := s.trxDepositRate(context.Background(), c, time.Unix(0, nowNs).UTC())
+		if err != nil {
+			return DepositIntentView{}, unavailable("TRX market rate is temporarily unavailable; retry shortly")
+		}
+		rate = rateSnapshot.Rate
+		observedAtNs = rateSnapshot.ObservedAt.UnixNano()
+		quoteValidUntilNs = rateSnapshot.ValidUntil.UnixNano()
 		contract = ""
 	}
 	if _, err := model.ConvertPaymentMicro(wantMicro+depositAmountAttempts, rate); err != nil {
@@ -167,12 +195,13 @@ func (s *ControlPlaneService) SelfDeposit(userID string, wantMicro int64, nowNs 
 		return DepositIntentView{}, err
 	}
 	intent := model.DepositIntent{
-		Currency: currency, Address: c.TronAddress, Contract: contract, Rate: rate,
-		ID:          intentID,
-		UserID:      userID,
-		CreatedAtNs: nowNs,
-		ExpiresAtNs: nowNs + windowNs,
-		HoldUntilNs: nowNs + windowNs + depositHoldNs,
+		Currency: currency, Address: c.TronAddress, Contract: contract, Rate: rate, RateObservedAtNs: observedAtNs,
+		RateValidUntilNs: quoteValidUntilNs,
+		ID:               intentID,
+		UserID:           userID,
+		CreatedAtNs:      nowNs,
+		ExpiresAtNs:      nowNs + windowNs,
+		HoldUntilNs:      nowNs + windowNs + depositHoldNs,
 	}
 	stored, err := s.Engine.InsertDepositIntent(intent, candidates, nowNs)
 	if err != nil {
@@ -219,7 +248,7 @@ func (s *ControlPlaneService) depositView(intent model.DepositIntent) DepositInt
 		address = s.paymentConfig().TronAddress
 	}
 	return DepositIntentView{
-		Currency: intent.Currency, CreditMicro: intent.CreditMicro, Rate: intent.Rate, Contract: intent.Contract,
+		Currency: intent.Currency, CreditMicro: intent.CreditMicro, Rate: intent.Rate, RateObservedAtNs: intent.RateObservedAtNs, RateValidUntilNs: intent.RateValidUntilNs, Contract: intent.Contract,
 		ID:          intent.ID,
 		AmountMicro: intent.AmountMicro,
 		Status:      intent.Status,

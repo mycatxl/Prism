@@ -23,11 +23,10 @@ import { ToastContainer } from "../../components/control-plane";
 import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 import { useToast } from "../../hooks/useToast";
 import { useI18n } from "../../i18n";
-import { getCurrentLocale, isEnglishLocale } from "../../i18n/locale";
 import { formatApiErrorMessage } from "../../lib/error-message";
 import { formatMicro } from "../../lib/money";
 import { opsPaths } from "../../lib/paths";
-import { formatRelativeTime } from "../../lib/time";
+import { formatNanosecondDateTime as formatNsTime, formatRelativeTime } from "../../lib/time";
 import { adminPlansQueryKey, createUser, deleteUser, getUserBalance, listPlans, listUsers, updateUser } from "./api";
 import type { AdminPlan, AdminUser, CreateUserInput } from "./types";
 
@@ -35,21 +34,6 @@ const DEFAULT_PAGE_SIZE = 20;
 /** What the admin list endpoints accept; the server caps a single page at 100. */
 const PAGE_SIZE_OPTIONS = [20, 50, 100];
 const NANOS_PER_MILLI = 1_000_000;
-
-function formatNsTime(ns?: number | null): string {
-  if (!ns || ns <= 0) return "-";
-  const date = new Date(Math.round(ns / NANOS_PER_MILLI));
-  if (Number.isNaN(date.getTime())) return "-";
-  const locale = isEnglishLocale(getCurrentLocale()) ? "en-US" : "zh-CN";
-  return new Intl.DateTimeFormat(locale, {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(date);
-}
 
 function formatNsRelative(ns?: number | null): string {
   if (!ns || ns <= 0) return "-";

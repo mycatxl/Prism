@@ -27,6 +27,22 @@ export function formatDateTime(input: string): string {
   }).format(time);
 }
 
+const NANOS_PER_MILLI = 1_000_000;
+
+export function formatNanosecondDateTime(ns?: number | null): string {
+  if (!ns || ns <= 0) return "-";
+  const date = new Date(Math.round(ns / NANOS_PER_MILLI));
+  if (Number.isNaN(date.getTime())) return "-";
+  return new Intl.DateTimeFormat(isEnglish() ? "en-US" : "zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(date);
+}
+
 export function formatGoDuration(input: string, emptyLabel = "-"): string {
   const english = isEnglish();
   const raw = input.trim();

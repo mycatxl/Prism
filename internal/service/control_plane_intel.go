@@ -10,6 +10,7 @@ import (
 	"prism/internal/intel"
 	"prism/internal/intel/jobs"
 	"prism/internal/intel/store"
+	"prism/internal/node"
 	"prism/internal/quality"
 )
 
@@ -314,12 +315,31 @@ func (s *ControlPlaneService) IntelNodeReport(ctx context.Context, nodeHash stri
 	st := svc.Store()
 
 	detail := IntelNodeDetail{NodeHash: nodeHash}
-	egress, ok, err := st.GetNodeEgress(ctx, nodeHash)
-	if err != nil {
-		return IntelNodeDetail{}, qualityStorageError("EGRESS_READ_FAILED", err)
+	var err error
+	currentEgress := netip.Addr{}
+	poolEntryFound := false
+	if hash, parseErr := node.ParseHex(nodeHash); parseErr == nil && s.Pool != nil {
+		if entry, found := s.Pool.GetEntry(hash); found {
+			poolEntryFound = true
+			currentEgress = entry.GetEgressIP().Unmap()
+		}
 	}
-	if ok {
-		detail.Egress = egress
+	if poolEntryFound {
+		// The pool is the live view. A persisted probe row can lag an egress
+		// change, so it must not supply the current address or its assessment.
+		detail.Egress = store.NodeEgress{NodeHash: nodeHash}
+		if currentEgress.IsValid() {
+			if currentEgress.Is4() {
+				detail.Egress.IPv4 = currentEgress.String()
+			} else {
+				detail.Egress.IPv6 = currentEgress.String()
+			}
+		}
+	} else {
+		// No live pool entry means the last stored egress is historical. Keep
+		// it in egress history, but do not present it as current or surface its
+		// available checks as a current unlock.
+		detail.Egress = store.NodeEgress{NodeHash: nodeHash}
 	}
 	if detail.History, err = st.ListEgressHistory(ctx, nodeHash, 20); err != nil {
 		return IntelNodeDetail{}, internal("read egress history", err)
@@ -327,10 +347,33 @@ func (s *ControlPlaneService) IntelNodeReport(ctx context.Context, nodeHash stri
 	if detail.Checks, err = st.ListNodeChecks(ctx, nodeHash); err != nil {
 		return IntelNodeDetail{}, internal("read node checks", err)
 	}
-	if detail.IPv4, err = s.intelAssessment(ctx, svc, egress.IPv4); err != nil {
+	originalChecks := detail.Checks
+	versions := map[string]int{}
+	if engine := svc.CheckEngine(); engine != nil {
+		versions = engine.CheckVersionsSnapshot()
+	}
+	detail.Checks = nil
+	if poolEntryFound && currentEgress.IsValid() && svc.Snapshot().CheckRuleVersionsCurrent(versions) {
+		current := svc.Snapshot().CurrentNodeChecks(nodeHash, currentEgress, versions, time.Now().UTC())
+		for _, check := range originalChecks {
+			if intel.OutcomeCode(check.Outcome) != intel.OutcomeAvailable {
+				continue
+			}
+			lite, ok := current[check.CheckID]
+			if !ok || lite.CheckVersion != check.CheckVersion || lite.ObservedAt != check.ObservedAtNs || lite.ValidUntil != check.ValidUntilNs {
+				continue
+			}
+			checkedEgress, parseErr := netip.ParseAddr(check.EgressIP)
+			if parseErr != nil || checkedEgress.Unmap() != currentEgress {
+				continue
+			}
+			detail.Checks = append(detail.Checks, check)
+		}
+	}
+	if detail.IPv4, err = s.intelAssessment(ctx, svc, detail.Egress.IPv4); err != nil {
 		return IntelNodeDetail{}, err
 	}
-	if detail.IPv6, err = s.intelAssessment(ctx, svc, egress.IPv6); err != nil {
+	if detail.IPv6, err = s.intelAssessment(ctx, svc, detail.Egress.IPv6); err != nil {
 		return IntelNodeDetail{}, err
 	}
 	if detail.IPv4 != nil {

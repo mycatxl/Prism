@@ -25,6 +25,7 @@ type QualityLookupFunc func(netip.Addr) quality.Summary
 type QualitySnapshotReader interface {
 	Assessment(ip netip.Addr) (intel.AssessmentLite, bool)
 	CheckOutcome(nodeHash, checkID string) (intel.OutcomeLite, bool)
+	CurrentCheckVersions() map[string]int
 }
 
 // Admission reason codes.
@@ -54,20 +55,23 @@ type QualityDecision struct {
 // quality.Summary path and the intel projection path are converted into it, so
 // the rules exist exactly once.
 type qualityFacts struct {
-	IP          netip.Addr
-	HasEgress   bool
-	State       string
-	Score       *int
-	Verdict     string
-	IPType      string
-	Confidence  string
-	Native      *bool
-	Tor         bool
-	HighRisk    bool
-	ComputedAt  time.Time
-	EgressAt    time.Time
-	CheckLookup func(checkID string) (intel.OutcomeLite, bool)
-	NodeHash    string
+	IP                            netip.Addr
+	HasEgress                     bool
+	State                         string
+	Score                         *int
+	Verdict                       string
+	IPType                        string
+	Confidence                    string
+	Native                        *bool
+	Tor                           bool
+	HighRisk                      bool
+	ComputedAt                    time.Time
+	EgressAt                      time.Time
+	CheckLookup                   func(checkID string) (intel.OutcomeLite, bool)
+	CheckVersions                 map[string]int
+	CheckVersionGeneration        uint64
+	CheckVersionGenerationCurrent func(uint64) bool
+	NodeHash                      string
 }
 
 // AdmitQuality applies the rule list and reports the first failure.
@@ -127,7 +131,13 @@ type rule struct {
 
 // admit returns the first failing rule.
 func admit(policy model.QualityPolicy, facts qualityFacts, now time.Time) (bool, string) {
-	for _, r := range qualityRules(policy, facts, now) {
+	rules := qualityRules(policy, facts, now)
+	if len(policy.RequiredChecks) > 0 && facts.CheckVersionGenerationCurrent != nil &&
+		!facts.CheckVersionGenerationCurrent(facts.CheckVersionGeneration) {
+		checkIDs := sortedCheckIDs(policy.RequiredChecks)
+		return false, ReasonQualityCheckPrefix + checkIDs[0]
+	}
+	for _, r := range rules {
 		if !r.passed {
 			return false, r.reason
 		}
@@ -250,28 +260,28 @@ func qualityRules(policy model.QualityPolicy, facts qualityFacts, now time.Time)
 
 	// 10. Required checks.
 	for _, checkID := range sortedCheckIDs(policy.RequiredChecks) {
-		want := policy.RequiredChecks[checkID]
+		want := "available"
 		outcome, found := intel.OutcomeLite{}, false
 		if facts.CheckLookup != nil {
 			outcome, found = facts.CheckLookup(checkID)
 		}
 		passed := false
 		detail := "outcome=missing"
-		switch {
-		case !found:
-		case !outcome.Valid(now.UnixNano()):
-			detail = "outcome=stale"
-		default:
+		checkFresh := found && outcome.Valid(now.UnixNano())
+		version, hasVersion := facts.CheckVersions[checkID]
+		checkFresh = checkFresh && hasVersion && version > 0 && outcome.CheckVersion == version
+		if checkFresh && facts.IP.IsValid() {
+			egress, err := netip.ParseAddr(outcome.EgressIP)
+			checkFresh = err == nil && egress.Unmap() == facts.IP.Unmap()
+		}
+		if checkFresh {
 			got := intel.OutcomeName(outcome.Outcome)
 			passed = got == want
 			detail = fmt.Sprintf("outcome=%s want=%s", got, want)
+		} else if found {
+			detail = "outcome=stale"
 		}
-		rules = append(rules, rule{
-			name:   "quality.check." + checkID,
-			reason: ReasonQualityCheckPrefix + checkID,
-			passed: passed,
-			detail: detail,
-		})
+		rules = append(rules, rule{name: "quality.check." + checkID, reason: ReasonQualityCheckPrefix + checkID, passed: passed, detail: detail})
 	}
 
 	// 11. Assessment (evidence) age, measured against the stored computed_at.
@@ -339,15 +349,27 @@ func factsFromEntry(entry *node.NodeEntry, snap QualitySnapshotReader, now time.
 	}); supports {
 		lite, ok = scoped.NodeAssessment(facts.NodeHash, facts.IP)
 	}
+	if versioned, ok := snap.(interface {
+		CurrentCheckVersionSnapshot() (map[string]int, uint64)
+		CheckRuleVersionGenerationCurrent(uint64) bool
+	}); ok {
+		facts.CheckVersions, facts.CheckVersionGeneration = versioned.CurrentCheckVersionSnapshot()
+		facts.CheckVersionGenerationCurrent = versioned.CheckRuleVersionGenerationCurrent
+	} else {
+		facts.CheckVersions = snap.CurrentCheckVersions()
+	}
+	facts.CheckLookup = func(checkID string) (intel.OutcomeLite, bool) {
+		outcome, found := snap.CheckOutcome(facts.NodeHash, checkID)
+		if !found {
+			return intel.OutcomeLite{}, false
+		}
+		return outcome, true
+	}
 	if !ok {
 		facts.State = "unobserved"
 		return facts
 	}
 	lite = lite.Current(now)
-	facts.CheckLookup = func(checkID string) (intel.OutcomeLite, bool) {
-		lite, found := snap.CheckOutcome(facts.NodeHash, checkID)
-		return lite, found
-	}
 	facts.Score = lite.ScoreValue()
 	facts.IPType = intel.IPTypeName(lite.IPType)
 	facts.Confidence = intel.ConfidenceName(lite.Confidence)

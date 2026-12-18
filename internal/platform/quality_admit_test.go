@@ -15,14 +15,18 @@ import (
 type fakeSnapshot struct {
 	assessments map[netip.Addr]intel.AssessmentLite
 	checks      map[string]map[string]intel.OutcomeLite
+	versions    map[string]int
 }
 
 func newFakeSnapshot() *fakeSnapshot {
 	return &fakeSnapshot{
 		assessments: map[netip.Addr]intel.AssessmentLite{},
 		checks:      map[string]map[string]intel.OutcomeLite{},
+		versions:    map[string]int{},
 	}
 }
+
+func (f *fakeSnapshot) CurrentCheckVersions() map[string]int { return f.versions }
 
 func (f *fakeSnapshot) set(ip string, lite intel.AssessmentLite) *fakeSnapshot {
 	f.assessments[netip.MustParseAddr(ip)] = lite
@@ -37,6 +41,20 @@ func (f *fakeSnapshot) setCheck(nodeHash, checkID string, outcome intel.OutcomeL
 	}
 	entry[checkID] = outcome
 	return f
+}
+
+func (f *fakeSnapshot) SetCheckVersions(versions map[string]int) *fakeSnapshot {
+	f.versions = make(map[string]int, len(versions))
+	for id, version := range versions {
+		if id != "" && version > 0 {
+			f.versions[id] = version
+		}
+	}
+	return f
+}
+
+func (f *fakeSnapshot) SetCheck(nodeHash, checkID string, outcome intel.OutcomeLite) {
+	f.setCheck(nodeHash, checkID, outcome)
 }
 
 func (f *fakeSnapshot) Assessment(ip netip.Addr) (intel.AssessmentLite, bool) {
@@ -351,11 +369,26 @@ func TestAdmitQuality_Rules(t *testing.T) {
 			lite:   litePtr(),
 			checks: func(snap *fakeSnapshot, entry *node.NodeEntry) {
 				snap.setCheck(entry.Hash.Hex(), "chatgpt", intel.OutcomeLite{
-					Outcome:    intel.OutcomeCode("available"),
+					Outcome:      intel.OutcomeCode("available"),
+					CheckVersion: 1, EgressIP: entry.GetEgressIP().String(),
+					ValidUntil: admitNow.Add(time.Hour).UnixNano(),
+				})
+				snap.versions["chatgpt"] = 1
+			},
+			wantOK: true,
+		},
+		{
+			name:   "service requirement always means available",
+			policy: model.QualityPolicy{RequiredChecks: map[string]string{"chatgpt": "blocked"}},
+			lite:   litePtr(),
+			checks: func(snap *fakeSnapshot, entry *node.NodeEntry) {
+				snap.setCheck(entry.Hash.Hex(), "chatgpt", intel.OutcomeLite{
+					Outcome:    intel.OutcomeCode("blocked"),
 					ValidUntil: admitNow.Add(time.Hour).UnixNano(),
 				})
 			},
-			wantOK: true,
+			wantOK: false,
+			want:   "QUALITY_CHECK:chatgpt",
 		},
 		{
 			name:   "assessment_too_old",
@@ -410,7 +443,6 @@ func TestAdmitQuality_Rules(t *testing.T) {
 			if tc.checks != nil {
 				tc.checks(snap, entry)
 			}
-
 			ok, reason := AdmitQuality(tc.policy, entry, snap, admitNow)
 			if ok != tc.wantOK {
 				t.Fatalf("admitted = %v (reason %q), want %v", ok, reason, tc.wantOK)

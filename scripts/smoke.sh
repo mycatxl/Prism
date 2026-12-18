@@ -422,7 +422,11 @@ def main():
     server=ctx.wrap_socket(server,server_side=True)
     print("proxy ready", flush=True)
     while True:
-        conn, _ = server.accept()
+        try:
+            conn, _ = server.accept()
+        except ssl.SSLError as exc:
+            print(f"proxy TLS handshake failed: {exc}", file=sys.stderr)
+            continue
         threading.Thread(target=handle, args=(conn,), daemon=True).start()
 
 

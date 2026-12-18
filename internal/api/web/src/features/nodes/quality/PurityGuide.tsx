@@ -1,6 +1,7 @@
 import { cn } from "../../../lib/cn";
 import { useI18n } from "../../../i18n";
 import { purityBands } from "./presentation";
+import { Disclosure } from "../../../components/control-plane";
 
 // A small filled swatch carries the band, not a coloured edge. A chromatic
 // border-left above 1px on a list row is the loudest generic-UI tell there is, and
@@ -16,8 +17,7 @@ const bandSwatches: Record<string, string> = {
 export function PurityGuide({ bands }: { bands?: { excellent: number; clean: number; fair: number; mixed: number } }) {
   const { t } = useI18n();
   const thresholds = bands ? [bands.excellent, bands.clean, bands.fair, bands.mixed, 0] : [];
-  return <details className="border-y border-rule bg-paper-sunk/40 px-3 py-2">
-    <summary className="cursor-pointer text-sm font-medium text-ink-soft transition-colors hover:text-ink">{t("评分说明")}</summary>
+  return <Disclosure title={t("评分说明")}>
     <div className="mt-2 space-y-2">
       <p className="max-w-[68ch] text-xs leading-relaxed text-ink-soft">{t("纯净度范围为 0–100，分数越高越纯净；没有有效结果时显示未评分。")}</p>
       <ol className="grid gap-1 sm:grid-cols-5">
@@ -32,5 +32,5 @@ export function PurityGuide({ bands }: { bands?: { excellent: number; clean: num
       <p className="max-w-[68ch] text-xs leading-relaxed text-ink-soft">{t("分档依据当前评分阈值；调整阈值不会改变分数。")}</p>
       <p className="max-w-[68ch] text-xs leading-relaxed text-ink-soft">{t("评分不代表安全概率或网站通过率；解锁情况请查看对应平台检测结果。")}</p>
     </div>
-  </details>;
+  </Disclosure>;
 }

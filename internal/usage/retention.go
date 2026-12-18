@@ -160,6 +160,20 @@ func (r *Retention) RunOnce(nowNs int64) (Result, error) {
 	return result, nil
 }
 
+func (r *Retention) runPass() {
+	result, err := r.RunOnce(time.Now().UnixNano())
+	if err != nil {
+		// A pass that fails is retried on the next tick: the summary is one
+		// transaction, so a failure left the hourly rows where they were.
+		r.logf("usage: retention pass failed: %v", err)
+		return
+	}
+	if result.Summarized > 0 || result.HourlyRemoved > 0 || result.DailyRemoved > 0 {
+		r.logf("usage: summarized %d hourly rows, removed %d hourly and %d daily rows",
+			result.Summarized, result.HourlyRemoved, result.DailyRemoved)
+	}
+}
+
 // Start runs a pass every Interval until the returned stop function is called.
 // The first pass runs after one interval, not immediately: a restart must not
 // trigger a summary while the flush worker is still settling.
@@ -178,20 +192,7 @@ func (r *Retention) Start() func() {
 			case <-ticker.C:
 				// A panic inside one pass must not end the loop: the next
 				// tick retries, exactly as it does after a failed pass.
-				safego.Run("a usage retention pass", func() {
-					result, err := r.RunOnce(time.Now().UnixNano())
-					if err != nil {
-						// A pass that fails is retried on the next tick: the
-						// summary is one transaction, so a failure left the
-						// hourly rows where they were with nothing folded.
-						r.logf("usage: retention pass failed: %v", err)
-						return
-					}
-					if result.Summarized > 0 || result.HourlyRemoved > 0 || result.DailyRemoved > 0 {
-						r.logf("usage: summarized %d hourly rows, removed %d hourly and %d daily rows",
-							result.Summarized, result.HourlyRemoved, result.DailyRemoved)
-					}
-				})
+				safego.Run("a usage retention pass", r.runPass)
 			case <-done:
 				return
 			}

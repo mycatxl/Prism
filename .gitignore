@@ -69,3 +69,6 @@ task_*.md
 
 # Dispatch scratch: retry wrappers, chain scripts, handoff notes. Never published.
 .dispatch/
+
+# Isolated release candidates are never part of the application source tree.
+/internal/api/web/.local/

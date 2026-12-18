@@ -39,6 +39,50 @@ func renewalEntry() model.BalanceEntry {
 	}
 }
 
+func TestStateRepo_RenewalChargeRollsBackAndReplays(t *testing.T) {
+	repo, sub := purchaseStateFixture(t, false)
+	updated := sub
+	updated.ExpiresAtNs = 3_000
+	updated.PeriodStartNs = 2_000
+	updated.PeriodIndex = 1
+	entry := renewalEntry()
+	entry.Note = "renewal regression"
+	entry.Actor = "test"
+	if _, err := repo.RenewSubscriptionWithBalance(updated, sub.PeriodIndex+1, entry); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale renewal = %v, want ErrConflict", err)
+	}
+	if balance, err := repo.GetBalance(sub.UserID); err != nil || balance != 2_000_000 {
+		t.Fatalf("failed renewal changed balance to %d, %v", balance, err)
+	}
+	ledger, err := repo.ListBalanceLedger(sub.UserID, 0)
+	if err != nil || len(ledger) != 1 || ledger[0].ID != "bl-purchase-seed" {
+		t.Fatalf("failed renewal changed ledger: %+v, %v", ledger, err)
+	}
+	current, err := repo.GetUserSubscription(sub.ID)
+	if err != nil || *current != sub {
+		t.Fatalf("failed renewal changed subscription: %+v, %v", current, err)
+	}
+	result, err := repo.RenewSubscriptionWithBalance(updated, sub.PeriodIndex, entry)
+	if err != nil {
+		t.Fatalf("renewal after rollback: %v", err)
+	}
+	entry.BalanceAfterMicro = 1_000_000
+	if result.Replayed || result.Entry != entry || result.Subscription != updated {
+		t.Fatalf("renewal result = %+v, want entry %+v and subscription %+v", result, entry, updated)
+	}
+	replayed, err := repo.RenewSubscriptionWithBalance(updated, sub.PeriodIndex, entry)
+	if err != nil || !replayed.Replayed || replayed.Entry != entry || replayed.Subscription != updated {
+		t.Fatalf("replayed renewal = %+v, %v", replayed, err)
+	}
+	if balance, err := repo.GetBalance(sub.UserID); err != nil || balance != 1_000_000 {
+		t.Fatalf("replayed renewal balance = %d, %v", balance, err)
+	}
+	ledger, err = repo.ListBalanceLedger(sub.UserID, 0)
+	if err != nil || len(ledger) != 2 || ledger[0] != entry {
+		t.Fatalf("replayed renewal ledger = %+v, %v", ledger, err)
+	}
+}
+
 func TestStateRepo_AutoRenewChecksOptOutInTheChargeTransaction(t *testing.T) {
 	repo, sub := purchaseStateFixture(t, true)
 	if err := repo.SetSubscriptionAutoRenew(sub.ID, false); err != nil {

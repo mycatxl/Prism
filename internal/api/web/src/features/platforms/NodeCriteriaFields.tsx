@@ -1,26 +1,27 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, X } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useWatch, type UseFormReturn } from "react-hook-form";
 import {
   ControlButton,
   ControlCheckbox,
   ControlSelect,
+  Disclosure,
   QueryBadge,
 } from "../../components/control-plane";
 import { useI18n } from "../../i18n";
 import { purityBandLabel } from "../nodes/quality/presentation";
 import { nodeName } from "../nodes/detail/nodeMeta";
 import { listIntelChecks } from "../intel/checks";
-import { checkOutcomeOptions, GEMINI_EVIDENCE_NOTE } from "../intel/checkPresentation";
 import { listPlatformNodeFacets, previewPlatformScope } from "./api";
 import {
   defaultPlatformFormValues,
   listValues,
-  toPlatformCriteria,
+  toPlatformPreviewInput,
+  toQualityPolicy,
   type PlatformFormValues,
 } from "./formModel";
-import type { PlatformNodeFacets } from "./types";
+import type { PlatformNodeFacets, PlatformQualityPolicy, PlatformScopePreviewInput } from "./types";
 
 const ipTypeOptions = [
   "residential",
@@ -87,7 +88,7 @@ type CriterionOption = {
 
 function mergeOptions(options: CriterionOption[], selected: string[]): CriterionOption[] {
   const known = new Set(options.map((option) => option.value));
-  const extra = selected
+  const extra = [...new Set(selected)]
     .filter((value) => !known.has(value))
     .map((value) => ({ value, label: value, hint: "已不在当前清单中" }));
   return [...options, ...extra];
@@ -98,12 +99,14 @@ function CheckboxList({
   options,
   selected,
   onChange,
+  excluding = false,
 }: {
   idPrefix: string;
   name: string;
   options: CriterionOption[];
   selected: string[];
   onChange: (next: string[]) => void;
+  excluding?: boolean;
 }) {
   const { t } = useI18n();
   const toggle = (value: string) => {
@@ -132,7 +135,9 @@ function CheckboxList({
         </div>
       )}
       <p className="workspace-criteria-options__summary">
-        {selected.length === 0
+        {excluding
+          ? selected.length === 0 ? t("不排除任何地区") : t("已排除 {{count}} 个地区", { count: selected.length })
+          : selected.length === 0
           ? t("不限（任何值都通过）")
           : t("已选 {{count}} 项；命中任意一项即通过本项", { count: selected.length })}
       </p>
@@ -158,7 +163,7 @@ function CriterionField({
   );
 }
 
-function ScopePreview({ criteriaKey, criteria }: { criteriaKey: string; criteria: PlatformFormValues }) {
+function ScopePreview({ criteriaKey, request }: { criteriaKey: string; request: PlatformScopePreviewInput }) {
   const { t } = useI18n();
   const [debouncedKey, setDebouncedKey] = useState(criteriaKey);
 
@@ -167,20 +172,14 @@ function ScopePreview({ criteriaKey, criteria }: { criteriaKey: string; criteria
     return () => window.clearTimeout(timer);
   }, [criteriaKey]);
 
-  const spec = useMemo(() => toPlatformCriteria(criteria), [criteria]);
   const preview = useQuery({
     queryKey: ["platform-scope-preview", debouncedKey],
-    queryFn: () => previewPlatformScope(spec),
+    queryFn: () => previewPlatformScope(request),
     enabled: debouncedKey === criteriaKey,
     staleTime: 5_000,
-    placeholderData: (previous) => previous,
   });
 
-  if (preview.isError) {
-    return <p className="workspace-form-error">{t("预览失败：无法连接后端，保存时仍会校验。")}</p>;
-  }
-
-  const result = preview.data;
+  const result = debouncedKey === criteriaKey ? preview.data : undefined;
   const headline = result
     ? result.truncated
       ? t("匹配 ≥ {{count}} 个节点", { count: result.matched })
@@ -193,58 +192,66 @@ function ScopePreview({ criteriaKey, criteria }: { criteriaKey: string; criteria
     : [];
 
   return (
-    <div className="workspace-scope-preview" aria-live="polite">
-      <div className="workspace-scope-preview__head">
-        <strong>{headline}</strong>
-        {preview.isFetching && debouncedKey === criteriaKey ? <span>{t("刷新中…")}</span> : null}
-        {result?.truncated ? (
-          <QueryBadge tone="warn" label={t("扫描结果为下限")} />
-        ) : null}
-      </div>
+    <div className="workspace-scope-preview" aria-live="polite" role="region" aria-label={t("平台加载的节点")} tabIndex={0}>
+      {preview.isError ? (
+        <p className="workspace-form-error">{t("预览失败：无法连接后端，保存时仍会校验。")}</p>
+      ) : (
+        <>
+          <div className="workspace-scope-preview__head">
+            <strong>{headline}</strong>
+            {preview.isFetching && debouncedKey === criteriaKey ? <span>{t("刷新中…")}</span> : null}
+            {result?.truncated ? (
+              <QueryBadge tone="warn" label={t("扫描结果为下限")} />
+            ) : null}
+          </div>
 
-      {result && result.sample.length > 0 ? (
-        <div className="workspace-scope-preview__sample">
-          {result.sample.map((node) => (
-            <QueryBadge
-              key={node.node_hash}
-              label={`${nodeName(node)}${node.region ? ` · ${node.region.toUpperCase()}` : ""}${node.protocol ? ` · ${protocolLabels[node.protocol] ?? node.protocol}` : ""}`}
-            />
-          ))}
-          {result.matched > result.sample.length ? (
-            <span>{t("另有 {{count}} 个未显示", { count: result.matched - result.sample.length })}</span>
+          {result && result.sample.length > 0 ? (
+            <div className="workspace-scope-preview__sample">
+              {result.sample.map((node) => (
+                <QueryBadge
+                  key={node.node_hash}
+                  label={`${nodeName(node)}${node.region ? ` · ${node.region.toUpperCase()}` : ""}${node.protocol ? ` · ${protocolLabels[node.protocol] ?? node.protocol}` : ""}`}
+                />
+              ))}
+              {result.matched > result.sample.length ? (
+                <span>{t("另有 {{count}} 个未显示", { count: result.matched - result.sample.length })}</span>
+              ) : null}
+            </div>
           ) : null}
-        </div>
-      ) : null}
 
-      {result && result.matched === 0 ? (
-        <p className="workspace-form-warning">{t("当前条件没有匹配到任何节点；请减少条件或放宽取值。")}</p>
-      ) : null}
+          {result && result.matched === 0 ? (
+            <p className="workspace-form-warning">{t("当前条件没有匹配到任何节点；请减少条件或放宽取值。")}</p>
+          ) : null}
 
-      {exclusions.length > 0 ? (
-        <p className="workspace-scope-preview__exclusions">
-          {t("被排除的原因（首个命中的条件）：")}{" "}
-          {exclusions
-            .map(([reason, count]) => {
-              const label = reason.startsWith(qualityReasonPrefix)
-                ? exclusionLabels.QUALITY_REJECTED
-                : exclusionLabels[reason] ?? reason;
-              return `${t(label)} ${count}`;
-            })
-            .join(" · ")}
-        </p>
-      ) : null}
+          {exclusions.length > 0 ? (
+            <p className="workspace-scope-preview__exclusions">
+              {t("被排除的原因（首个命中的条件）：")}{" "}
+              {exclusions
+                .map(([reason, count]) => {
+                  const label = reason.startsWith(qualityReasonPrefix)
+                    ? exclusionLabels.QUALITY_REJECTED
+                    : exclusionLabels[reason] ?? reason;
+                  return `${t(label)} ${count}`;
+                })
+                .join(" · ")}
+            </p>
+          ) : null}
+        </>
+      )}
     </div>
   );
 }
 
-export function NodeCriteriaFields({
-  form,
-  idPrefix,
-}: {
+type NodeCriteriaFieldsProps = {
   form: UseFormReturn<PlatformFormValues>;
   idPrefix: string;
-}) {
+  currentPolicy?: PlatformQualityPolicy;
+  onQualityPolicyChange?: (policy: PlatformQualityPolicy | undefined) => void;
+};
+
+export function NodeCriteriaFields({ form, idPrefix, currentPolicy, onQualityPolicyChange }: NodeCriteriaFieldsProps) {
   const { t } = useI18n();
+  const [unlockExpanded, setUnlockExpanded] = useState<boolean | null>(null);
   const facetsQuery = useQuery({
     queryKey: ["platform-node-facets"],
     queryFn: listPlatformNodeFacets,
@@ -256,15 +263,17 @@ export function NodeCriteriaFields({
     () => ({ ...defaultPlatformFormValues, ...watched }) as PlatformFormValues,
     [watched],
   );
-  const criteriaKey = useMemo(() => JSON.stringify(toPlatformCriteria(values)), [values]);
+  const previewRequest = useMemo(() => toPlatformPreviewInput(values, currentPolicy), [values, currentPolicy]);
+  const criteriaKey = useMemo(() => JSON.stringify(previewRequest), [previewRequest]);
   const facets: PlatformNodeFacets | undefined = facetsQuery.data;
-  const regionValues = listValues(values.region_filters_text);
+  const regionValues = [...new Set(listValues(values.region_filters_text).map((value) => value.toLowerCase()))];
   const positiveRegions = regionValues.filter((value) => !value.startsWith("!"));
+  const excludedRegions = regionValues.filter((value) => value.startsWith("!")).map((value) => value.slice(1));
 
   const regionOptions = mergeOptions(
-    (facets?.regions ?? []).map((code) => ({ value: code, label: code.toUpperCase() })),
-    positiveRegions,
-  );
+    (facets?.regions ?? []).map((code) => ({ value: code.toLowerCase(), label: code.toUpperCase() })),
+    [...positiveRegions, ...excludedRegions],
+  ).map((option) => ({ ...option, label: option.value.toUpperCase() }));
   const protocolOptions = mergeOptions(
     (facets?.protocols ?? []).map((protocol) => ({
       value: protocol,
@@ -288,7 +297,6 @@ export function NodeCriteriaFields({
           <span>{t("平台加载的节点")}</span>
           <QueryBadge tone="signal" label={t("条件同时生效（AND）")} />
         </div>
-        <p>{t("节点必须同时满足下列每一项条件；同一项里勾选多个值时，命中其中任意一个即通过（OR）。某项留空表示不做限制。")}</p>
         {facets ? (
           <span>
             {facets.truncated
@@ -314,6 +322,17 @@ export function NodeCriteriaFields({
               const excluded = regionValues.filter((value) => value.startsWith("!"));
               form.setValue("region_filters_text", [...next, ...excluded].join("\n"), { shouldDirty: true });
             }}
+          />
+        </CriterionField>
+
+        <CriterionField label={t("排除地区")} hint={t("命中任一排除地区的节点都不会进入平台；排除优先于允许地区。")}>
+          <CheckboxList
+            idPrefix={idPrefix}
+            name={t("排除地区")}
+            options={regionOptions}
+            selected={excludedRegions}
+            excluding
+            onChange={(next) => form.setValue("region_filters_text", [...positiveRegions, ...next.map((value) => "!" + value)].join("\n"), { shouldDirty: true })}
           />
         </CriterionField>
 
@@ -364,63 +383,47 @@ export function NodeCriteriaFields({
         </CriterionField>
       </div>
 
-      <ScopePreview criteriaKey={criteriaKey} criteria={values} />
-
-      {regionValues.some((value) => value.startsWith("!")) ? (
-        <div className="workspace-criteria__legacy">
-          <span>{t("保留的地区排除项（旧配置）：")}</span>
-          {regionValues
-            .filter((value) => value.startsWith("!"))
-            .map((value) => (
-              <ControlButton
-                key={value}
-                type="button"
-                variant="ghost"
-                size="sm"
-                onPress={() =>
-                  form.setValue(
-                    "region_filters_text",
-                    listValues(values.region_filters_text)
-                      .filter((item) => item !== value)
-                      .join("\n"),
-                    { shouldDirty: true },
-                  )
-                }
-              >
-                {`${t("排除")} ${value.slice(1).toUpperCase()} ×`}
-              </ControlButton>
-            ))}
-        </div>
-      ) : null}
-
-      <details className="workspace-criteria__advanced">
-        <summary>
-          <ChevronDown size={14} aria-hidden />
-          {t("高级：解锁要求（可选）")}
-        </summary>
-        <div className="workspace-criteria__advanced-body">
-          <UnlockRequirementsField form={form} />
-        </div>
-      </details>
+      <Disclosure
+        title={t("服务可达要求")}
+        open={unlockExpanded ?? Boolean(values.required_checks_text?.trim())}
+        onOpenChange={setUnlockExpanded}
+      >
+        {facetsQuery.isLoading ? <p className="workspace-muted">{t("节点池选项正在读取。服务要求会在候选项就绪后显示。")}</p> : null}
+        {facetsQuery.isError || !facets ? <p className="workspace-form-error">{t("节点池选项暂时不可用，请重试后继续编辑服务要求。")}</p> : (
+          <UnlockRequirementsField form={form} onEdit={() => setUnlockExpanded(true)} onChange={onQualityPolicyChange} currentPolicy={currentPolicy} />
+        )}
+      </Disclosure>
+      <ScopePreview criteriaKey={criteriaKey} request={previewRequest} />
     </div>
   );
 }
 
-function UnlockRequirementsField({ form }: { form: UseFormReturn<PlatformFormValues> }) {
+function UnlockRequirementsField({
+  form,
+  onEdit,
+  onChange,
+  currentPolicy,
+}: {
+  form: UseFormReturn<PlatformFormValues>;
+  onEdit: () => void;
+  onChange?: (policy: PlatformQualityPolicy | undefined) => void;
+  currentPolicy?: PlatformQualityPolicy;
+}) {
   const { t } = useI18n();
+  const container = useRef<HTMLDivElement>(null);
   const checksQuery = useQuery({
     queryKey: ["intel", "checks"],
     queryFn: ({ signal }) => listIntelChecks(signal),
-    staleTime: 300_000,
+    staleTime: 60_000,
   });
   const text = useWatch({ control: form.control, name: "required_checks_text" }) ?? "";
   const entries = useMemo(() => {
-    const out: { checkID: string; outcome: string }[] = [];
+    const out: { checkID: string }[] = [];
     for (const line of listValues(text)) {
       const separator = line.indexOf(":");
       const checkID = (separator < 0 ? line : line.slice(0, separator)).trim();
       if (checkID) {
-        out.push({ checkID, outcome: separator < 0 ? "" : line.slice(separator + 1).trim() });
+        out.push({ checkID });
       }
     }
     return out;
@@ -428,75 +431,58 @@ function UnlockRequirementsField({ form }: { form: UseFormReturn<PlatformFormVal
   const checks = checksQuery.data ?? [];
   const chosen = new Set(entries.map((entry) => entry.checkID));
 
-  const write = (next: { checkID: string; outcome: string }[]) =>
-    form.setValue(
-      "required_checks_text",
-      next.map((entry) => `${entry.checkID}:${entry.outcome}`).join("\n"),
-      { shouldDirty: true },
-    );
+  const write = (next: { checkID: string }[]) => {
+    onEdit();
+    const required_checks_text = next.map((entry) => `${entry.checkID}:available`).join("\n");
+    form.setValue("required_checks_text", required_checks_text, { shouldDirty: true });
+    const policy = toQualityPolicy({ ...defaultPlatformFormValues, ...form.getValues(), required_checks_text }, currentPolicy);
+    onChange?.(policy);
+    return policy;
+  };
 
   return (
-    <div className="workspace-unlock-requirements">
-      <div>
-        <strong>{t("解锁要求")}</strong>
-        <p>{t("留空表示不要求任何解锁结果。勾选后，缺少对应检测结果的节点不会进入该平台。")}</p>
-      </div>
-      {entries.length === 0 ? (
-        <p className="workspace-muted">{t("未设置解锁要求。")}</p>
-      ) : (
-        <div className="workspace-unlock-requirements__list">
+    <div ref={container} className="workspace-unlock-requirements">
+      {entries.length > 0 ? (
+        <ul className="workspace-unlock-requirements__list">
           {entries.map((entry) => {
             const rule = checks.find((check) => check.id === entry.checkID);
-            const label = rule?.name && rule.name !== rule.id ? `${rule.name} (${entry.checkID})` : entry.checkID;
+            const label = rule?.name || entry.checkID;
             return (
-              <div key={entry.checkID} className="workspace-unlock-requirement">
+              <li key={entry.checkID} className="workspace-unlock-requirement">
                 <span title={entry.checkID}>{label}</span>
-                <ControlSelect
-                  aria-label={t("要求的结果")}
-                  selectedKey={entry.outcome}
-                  items={[
-                    { id: "", label: t("任意结果") },
-                    ...checkOutcomeOptions(entry.checkID).map(({ id, label }) => ({ id, label: t(label) })),
-                  ]}
-                  onSelectionChange={(key) =>
-                    write(
-                      entries.map((item) =>
-                        item.checkID === entry.checkID ? { ...item, outcome: key ?? "" } : item,
-                      ),
-                    )
-                  }
-                />
-                {entry.checkID === "gemini" ? <p className="workspace-muted">{t(GEMINI_EVIDENCE_NOTE)}</p> : null}
                 <ControlButton
                   type="button"
                   variant="ghost"
                   size="sm"
                   isIconOnly
-                  aria-label={t("移除")}
-                  onPress={() => write(entries.filter((item) => item.checkID !== entry.checkID))}
+                  aria-label={t("移除服务 {{service}}", { service: label })}
+                  onPress={() => {
+                    write(entries.filter((item) => item.checkID !== entry.checkID));
+                    requestAnimationFrame(() => container.current?.querySelector<HTMLElement>('[role="combobox"]')?.focus());
+                  }}
                 >
                   <X size={14} aria-hidden />
                 </ControlButton>
-              </div>
+              </li>
             );
           })}
-        </div>
-      )}
+        </ul>
+      ) : null}
       <ControlSelect
-        aria-label={t("添加解锁要求")}
+        aria-label={t("添加服务可达要求")}
         selectedKey=""
         items={[
-          { id: "", label: t("添加解锁要求…") },
+          { id: "", label: t("添加服务可达要求…") },
           ...checks
             .filter((check) => !chosen.has(check.id))
             .map((check) => ({
               id: check.id,
-              label: check.name && check.name !== check.id ? `${check.name} (${check.id})` : check.id,
+              label: check.name || check.id,
             })),
         ]}
         onSelectionChange={(key) => {
           if (key && !chosen.has(key)) {
-            write([...entries, { checkID: key, outcome: "" }]);
+            write([...entries, { checkID: key }]);
           }
         }}
       />

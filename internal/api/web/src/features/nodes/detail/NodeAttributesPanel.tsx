@@ -36,7 +36,11 @@ export function NodeAttributesPanel({
   const intel = node.intel ?? null;
   const score = typeof intel?.purity_score === "number" ? intel.purity_score : null;
   const band = score === null ? undefined : purityBands.find((entry) => entry.id === intel?.purity_band);
-  const ipv4 = intelDetail?.egress.ipv4 || intel?.egress_ipv4 || (node.egress_ip?.includes(":") ? "" : node.egress_ip) || "";
+  const liveIPv4 = node.egress_ip?.includes(":") ? "" : node.egress_ip || "";
+  const liveIPv6 = node.egress_ip?.includes(":") ? node.egress_ip : "";
+  const ipv4 = intelDetail ? intelDetail.egress.ipv4 || liveIPv4 : liveIPv4;
+  const ipv6 = intelDetail ? intelDetail.egress.ipv6 || liveIPv6 : liveIPv6;
+  const colo = intelDetail ? intelDetail.egress.colo : intel?.colo || "";
 
   const copyButton = (value: string, label: string) => (
     <ControlButton
@@ -85,10 +89,10 @@ export function NodeAttributesPanel({
     {
       label: t("IPv6 出口"),
       value: (
-        <code className="readout text-xs">{intelDetail?.egress.ipv6 || intel?.egress_ipv6 || "--"}</code>
+        <code className="readout text-xs">{ipv6 || "--"}</code>
       ),
     },
-    { label: t("接入点"), value: intelDetail?.egress.colo || intel?.colo || "--" },
+    { label: t("接入点"), value: colo || "--" },
     { label: t("城市"), value: intel?.city || "--" },
     { label: t("ASN"), value: intel?.asn ? String(intel.asn) : "--" },
     { label: t("运营组织"), value: intel?.as_org || "--" },

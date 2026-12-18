@@ -180,6 +180,7 @@ export function PlatformDetailPage() {
     refetchInterval: 30_000,
   });
   const platform = platformQuery.data ?? null;
+  const [previewPolicy, setPreviewPolicy] = useState<Platform["quality_policy"]>(undefined);
 
   const leaseQuery = useQuery({
     queryKey: ["platform-leases", platform?.id, leasePage, leasePageSize, debouncedLeaseSearch],
@@ -215,6 +216,7 @@ export function PlatformDetailPage() {
   useEffect(() => {
     if (!platform) return;
     editForm.reset(platformToFormValues(platform), { keepDirtyValues: lastEditedId.current === platform.id });
+    setPreviewPolicy(platform.quality_policy);
     lastEditedId.current = platform.id;
   }, [editForm, platform]);
 
@@ -260,6 +262,7 @@ export function PlatformDetailPage() {
     onSuccess: async (updated) => {
       await invalidatePlatform(updated.id);
       editForm.reset(platformToFormValues(updated));
+      setPreviewPolicy(updated.quality_policy);
       showToast("success", t("平台 {{name}} 已更新", { name: updated.name }));
     },
     onError: (error) => showToast("error", mutationError(error)),
@@ -480,7 +483,7 @@ export function PlatformDetailPage() {
                 {editForm.formState.errors.name?.message ? <p className="workspace-form-error">{t(editForm.formState.errors.name.message)}</p> : null}
                 {detailEmptyAccountBehavior === "FIXED_HEADER" ? <ControlTextarea label={t("用于提取 Account 的 Headers（每行一个）")} rows={4} placeholder={t("每行一个，例如 Authorization 或 X-Account-Id")} aria-invalid={fixedAccountHeaderInvalid || undefined} {...editForm.register("reverse_proxy_fixed_account_header")} /> : null}
                 {editForm.formState.errors.reverse_proxy_fixed_account_header?.message ? <p className="workspace-form-error">{t(editForm.formState.errors.reverse_proxy_fixed_account_header.message)}</p> : null}
-                <NodeCriteriaFields form={editForm} idPrefix="detail-edit" />
+                <NodeCriteriaFields form={editForm} idPrefix="detail-edit" currentPolicy={previewPolicy} onQualityPolicyChange={setPreviewPolicy} />
                 {platform.regex_filters.length > 0 ? <p className="workspace-legacy-note">{t("当前对象包含历史节点名规则。它仍由后端兼容读取，但本次保存不会创建、编辑或清除该规则。")}</p> : null}
               </form>
             </WorkspaceCard>

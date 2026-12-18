@@ -43,7 +43,7 @@ var messages = map[Kind]string{
 	TestNotification:    "Telegram operational notifications are connected.",
 }
 
-var ErrDisabled = errors.New("Telegram notifications are disabled or incomplete")
+var ErrDisabled = errors.New("telegram notifications are disabled or incomplete")
 
 type Notifier struct {
 	config    func() *config.RuntimeConfig
@@ -204,7 +204,7 @@ func (n *Notifier) SendTest(ctx context.Context) error {
 func (n *Notifier) send(ctx context.Context, kind Kind) (retry bool, err error) {
 	defer func() {
 		if recover() != nil {
-			retry, err = false, errors.New("Telegram delivery failed")
+			retry, err = false, errors.New("telegram delivery failed")
 		}
 	}()
 	c := n.current()
@@ -224,22 +224,22 @@ func (n *Notifier) send(ctx context.Context, kind Kind) (retry bool, err error) 
 	body, _ := json.Marshal(map[string]any{"chat_id": c.AlertTelegramChatID, "text": "Prism operational alert: " + string(kind) + "\n" + messages[kind], "disable_web_page_preview": true})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.telegram.org/bot"+c.AlertTelegramBotToken+"/sendMessage", bytes.NewReader(body))
 	if err != nil {
-		return false, errors.New("Telegram request could not be created")
+		return false, errors.New("telegram request could not be created")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	response, err := n.client.Do(req)
 	if err != nil {
-		return true, errors.New("Telegram connection failed")
+		return true, errors.New("telegram connection failed")
 	}
 	defer response.Body.Close()
 	var result struct {
 		OK bool `json:"ok"`
 	}
 	if response.StatusCode != http.StatusOK {
-		return response.StatusCode == 429 || response.StatusCode >= 500, fmt.Errorf("Telegram rejected the notification (HTTP %d)", response.StatusCode)
+		return response.StatusCode == 429 || response.StatusCode >= 500, fmt.Errorf("telegram rejected the notification (HTTP %d)", response.StatusCode)
 	}
 	if json.NewDecoder(io.LimitReader(response.Body, 64*1024)).Decode(&result) != nil || !result.OK {
-		return false, errors.New("Telegram did not acknowledge the notification")
+		return false, errors.New("telegram did not acknowledge the notification")
 	}
 	return false, nil
 }

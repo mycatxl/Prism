@@ -136,8 +136,9 @@ func allEnvVariables(t *testing.T) []string {
 					return filepath.SkipDir
 				}
 			}
-			// node_modules carries third-party Go sources that are not ours.
-			if entry.Name() == ".git" || entry.Name() == "node_modules" {
+			// node_modules and nested .local directories carry third-party or
+			// disposable build sources that are not process configuration.
+			if entry.Name() == ".git" || entry.Name() == "node_modules" || entry.Name() == ".local" {
 				return filepath.SkipDir
 			}
 			return nil

@@ -45,6 +45,20 @@ func TestRuntimeConfig_JSONRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSeedPaymentConfigBackfillsMarketRateSourceForInitializedLegacyConfig(t *testing.T) {
+	var cfg RuntimeConfig
+	if err := json.Unmarshal([]byte(`{"payment_config_initialized":true,"tron_trx_ratio":0.25}`), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.SeedPaymentConfig(nil)
+	if cfg.TronTRXRateSource != "market" {
+		t.Fatalf("legacy rate source = %q, want market", cfg.TronTRXRateSource)
+	}
+	if cfg.TronTRXRatio != 0.25 || !cfg.PaymentConfigInitialized {
+		t.Fatalf("backfill changed existing payment settings: %+v", cfg)
+	}
+}
+
 func TestDuration_JSON(t *testing.T) {
 	d := Duration(5 * time.Minute)
 

@@ -19,7 +19,7 @@ import (
 // the pool a little with every abandoned intent.
 
 const depositIntentColumns = `id, user_id, amount_micro, status, tx_id,
-	created_at_ns, expires_at_ns, hold_until_ns, paid_at_ns, currency, address, contract, rate, credit_micro`
+	created_at_ns, expires_at_ns, hold_until_ns, paid_at_ns, currency, address, contract, rate, credit_micro, rate_observed_at_ns, rate_valid_until_ns`
 
 // InsertDepositIntent allocates an amount and opens an intent in one
 // transaction.
@@ -61,10 +61,10 @@ func (r *StateRepo) InsertDepositIntent(intent model.DepositIntent, candidates [
 		}
 		result, err := tx.Exec(`
 			INSERT INTO deposit_intents (`+depositIntentColumns+`)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT DO NOTHING
 		`, row.ID, row.UserID, row.AmountMicro, row.Status, row.TxID,
-			row.CreatedAtNs, row.ExpiresAtNs, row.HoldUntilNs, row.PaidAtNs, row.Currency, row.Address, row.Contract, row.Rate, row.CreditMicro)
+			row.CreatedAtNs, row.ExpiresAtNs, row.HoldUntilNs, row.PaidAtNs, row.Currency, row.Address, row.Contract, row.Rate, row.CreditMicro, row.RateObservedAtNs, row.RateValidUntilNs)
 		if err != nil {
 			return model.DepositIntent{}, fmt.Errorf("allocate deposit amount: %w", err)
 		}
@@ -359,7 +359,7 @@ func scanDepositIntent(row interface{ Scan(...any) error }) (model.DepositIntent
 	var intent model.DepositIntent
 	err := row.Scan(&intent.ID, &intent.UserID, &intent.AmountMicro, &intent.Status,
 		&intent.TxID, &intent.CreatedAtNs, &intent.ExpiresAtNs, &intent.HoldUntilNs,
-		&intent.PaidAtNs, &intent.Currency, &intent.Address, &intent.Contract, &intent.Rate, &intent.CreditMicro)
+		&intent.PaidAtNs, &intent.Currency, &intent.Address, &intent.Contract, &intent.Rate, &intent.CreditMicro, &intent.RateObservedAtNs, &intent.RateValidUntilNs)
 	return intent, err
 }
 

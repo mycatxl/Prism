@@ -35,10 +35,14 @@ export function exactUnitsText(value: number, perUnit: number): string {
 
 /**
  * `text` read as a count of `perUnit` units, as a whole number of base units.
- * Blank, unparsable and non-positive input all mean "unlimited" (0).
+ * Only an explicit zero means unlimited. Invalid, unsafe, or positive values
+ * that round down to zero are refused rather than silently removing a limit.
  */
-export function unitsToBase(text: string, perUnit: number): number {
-  const units = Number(text.trim());
-  if (!Number.isFinite(units) || units <= 0) return 0;
-  return Math.round(units * perUnit);
+export function unitsToBase(text: string, perUnit: number): number | null {
+  const raw = text.trim();
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(raw) || !Number.isFinite(perUnit) || perUnit <= 0) return null;
+  const units = Number(raw);
+  if (units === 0 && /[1-9]/.test(raw.split(/[eE]/)[0])) return null;
+  const base = Math.round(units * perUnit);
+  return Number.isSafeInteger(base) && base >= 0 && (units === 0 || base > 0) ? base : null;
 }

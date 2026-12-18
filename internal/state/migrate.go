@@ -49,7 +49,8 @@ const (
 	stateVersionRenewalSweepIndex                = 28
 	stateVersionLDCDeposits                      = 29
 	stateVersionPaymentSettings                  = 30
-	stateLatestVersion                           = 32
+	stateVersionPlanVisibility                   = 33
+	stateLatestVersion                           = stateVersionPlanVisibility
 	stateLegacyBaselineVersion                   = stateVersionAddFixedAccountHeader
 
 	// Keep these version markers in sync with SQL files under migrations/cache/.

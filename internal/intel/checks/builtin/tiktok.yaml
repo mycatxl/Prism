@@ -21,25 +21,21 @@
 #   相对最坏偏移仍留 29233 字节（18%）余量；而完整页面 366~411 KB，更大的上限只会白读。
 #   **但这是有界读取**：窗口外的正文不参与匹配，所以下面每一条 body_contains 都只覆盖前 163840 字节。
 #
-# blocked 判据（"Your account is currently unavailable"）的来源与风险，必须写清楚：
-#   480 次请求（43 个挑战页 + 388 个完整页）里**一次都没有观测到**该字符串。它也不是 TikTok 真实的
-#   地区封锁文案——实测文案是 "This account isn't available in your country or region."，位于正文
-#   i18n 字典的 199026~242669 字节处，**在 163840 窗口之外**；而且 386/391 个页面（含 130/130 个 US
-#   可用页）都带这段字典文本，所以它本身不是信号，不能直接拿来当判据。
-#   该 matcher 的来源已核实：这个字符串在任何 .go 里都不存在，只出现在本文件，由 0d0553b
-#   （落地内置规则那次）引入，且当时没有给出任何具体标记。
-#   **即它是按占位补出来的字符串，不是任何一次抓包。**
-#   按仓库既有惯例（chatgpt 的 "VPN"、youtube_premium 的 "Premium is not available in your country"）
-#   保留为**未观测到的兜底**，并保证它排在 status_in: [200] 之前；但必须承认：真实封锁文案若出现在
-#   163840 之后（i18n 字典就在 199 KB+，很可能），这条会漏，受限节点会被判成 available。
+# Availability requires actual anonymous home content; status 200 alone can be a
+# WAF challenge or a generic upstream error.
+#
+#
+# The 2026-09-28 480-request capture documented below is retained as calibration
+# for the WAF and region extractors. Its proposed "Your account is currently
+# unavailable" marker was never observed and is not a verified TikTok signal.
 id: tiktok
-version: 1
+version: 2
 name: TikTok
 category: social
 enabled: true
 ttl: 12h
 timeout: 12s
-calibrated: 'calibrated 2026-09-25 (real 200 with a 1462-byte SlardarWAF challenge page); region re-measured 2026-09-28 across 480 real-node requests: 387 of 388 full pages carried a region at 53856-134607 bytes (max was 105215 in the earlier 15-sample 2026-10-02 run); max_body_bytes kept at 163840 with 29233 bytes of headroom; the blocked marker "Your account is currently unavailable" was never observed in 480 requests and stays a bounded-read fallback'
+calibrated: 'Reachability semantics: homepage HTTP 200 is available unless a known challenge or denial signal is present'
 steps:
   - id: home
     request:
@@ -51,22 +47,19 @@ steps:
         User-Agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 Prism/1.0"
       max_body_bytes: 163840
 outcomes:
-  # 未观测到的兜底（2026-09-28：480 次请求 0 次命中）。必须排在 status_in: [200] 之前，
-  # 否则它一旦出现，后面的 available 会先命中。窗口只有 163840 字节，见文件头说明。
-  - when: {step: home, body_contains: "Your account is currently unavailable"}
-    outcome: blocked
-  # WAF 挑战页标记（2026-09-25 实测正文：SlardarWAF 与 _wafchallengeid）。
-  # 2026-09-28 复测：43 个挑战页里 SlardarWAF 恒在 179 字节、_wafchallengeid 恒在 823 字节，
-  # 两个都远在窗口内；388 个完整页里一个都没有，所以这两条不会误伤可用节点。
+  # Only observed denial/challenge signals are decisive. A country marker is
+  # region evidence only, not evidence that TikTok is usable.
   - when: {step: home, body_contains: "_wafchallengeid"}
     outcome: captcha
   - when: {step: home, body_contains: "SlardarWAF"}
     outcome: captcha
   - when: {step: home, status_in: [403, 451]}
     outcome: blocked
-  - when: {step: home, status_in: [200]}
+  - when: {step: home, status_in: [429]}
+    outcome: captcha
+  - when: {step: home, status_in: [200], body_contains: '"SIGI_STATE"'}
     outcome: available
-  - when: {step: home, error: timeout}
+  - when: {step: home, error: any}
     outcome: error
 default: unknown
 region:

@@ -62,10 +62,12 @@ export async function getPlans(): Promise<{ items: PurchasablePlan[] }> {
  * second request carrying the same id is answered with the first one's result
  * rather than charged again.
  */
-export async function purchase(planID: string, requestID: string): Promise<PurchaseResult> {
+export async function purchase(planID: string, requestID: string, expectedPriceMicro?: number): Promise<PurchaseResult> {
+  const body: Record<string, string | number> = { plan_id: planID, request_id: requestID };
+  if (expectedPriceMicro !== undefined) body.expected_price_micro = expectedPriceMicro;
   return apiRequest<PurchaseResult>("/api/v1/me/purchases", {
     method: "POST",
-    body: { plan_id: planID, request_id: requestID },
+    body,
   });
 }
 

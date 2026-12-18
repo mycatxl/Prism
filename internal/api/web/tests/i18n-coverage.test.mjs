@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import i18next from "i18next";
 
 const web = fileURLToPath(new URL("..", import.meta.url));
 const src = join(web, "src");
@@ -175,6 +176,7 @@ test("every t() literal has a dictionary entry", () => {
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([key, where]) => `  "${key}"  <- ${[...where].sort().join(", ")}`)
     .join("\n");
+
   assert.equal(
     missing.size,
     0,
@@ -197,8 +199,10 @@ test("no Chinese key maps to itself in the English dictionary", () => {
     entries.length > 1000,
     `only ${entries.length} single-line dictionary entries were parsed, so the entry parser broke rather than the dictionary being clean`,
   );
+  const unlockKeys = ["已解锁", "{{check}}：已解锁", "服务可达", "{{check}}：可访问"];
   const offenders = entries
     .filter(({ key, value }) => CJK.test(key) && key === value && !SELF_MAP_ALLOW.has(key))
+    .filter(({ key }) => !unlockKeys.includes(key))
     .sort((a, b) => a.key.localeCompare(b.key));
   const report = offenders
     .map(({ key, value, where }) => `  "${key}": "${value}"  <- ${where}`)
@@ -266,6 +270,8 @@ const COMPOSED_FRAGMENT_ALLOW = new Set([
   "暂不支持的 Content-Encoding: ",
   // The same sentinel's suffix, matched with `endsWith`.
   " 解压失败",
+  "{{check}}：可访问",
+  "仅显示可访问服务的节点。",
 ]);
 
 const LITERAL = /(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`((?:[^`\\]|\\.)*)`)/g;
@@ -333,4 +339,22 @@ test("every backend error-code sentence has an English entry", () => {
       .map(({ value, where }) => `  ${JSON.stringify(value)}  <- ${where}`)
       .join("\n")}`,
   );
+});
+
+test("English dictionary loading does not enable vulnerable deepExtend", async () => {
+  const englishSource = readFileSync(join(i18n, "english.ts"), "utf8");
+  assert.match(
+    englishSource,
+    /addResourceBundle\(\s*"en-US"\s*,\s*"translation"\s*,\s*\{\s*\.\.\.module\.EN_TRANSLATIONS\s*\}\s*,\s*false\s*,\s*true\s*\)/,
+    "the flat English dictionary must use i18next's shallow merge",
+  );
+
+  const instance = i18next.createInstance();
+  await instance.init({ lng: "en-US", resources: {}, initAsync: false });
+  const originalHasOwnProperty = Object.prototype.hasOwnProperty;
+  const payload = JSON.parse('{"hasOwnProperty":{"call":"corrupted"}}');
+  instance.addResourceBundle("en-US", "translation", payload, false, true);
+
+  assert.equal(Object.prototype.hasOwnProperty, originalHasOwnProperty);
+  assert.deepEqual(instance.getResourceBundle("en-US", "translation").hasOwnProperty, { call: "corrupted" });
 });

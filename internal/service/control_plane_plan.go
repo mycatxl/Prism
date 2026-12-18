@@ -54,6 +54,7 @@ type PlanInput struct {
 	MaxKeys         int      `json:"max_keys"`
 	DurationDays    int      `json:"duration_days"`
 	PriceMicro      int64    `json:"price_micro"`
+	IsHidden        bool     `json:"is_hidden"`
 	Status          string   `json:"status"`
 }
 
@@ -79,6 +80,7 @@ var planPatchAllowedFields = map[string]bool{
 	"max_keys":          true,
 	"duration_days":     true,
 	"price_micro":       true,
+	"is_hidden":         true,
 	"status":            true,
 	"apply_to_existing": true,
 }
@@ -125,6 +127,8 @@ func (s *ControlPlaneService) CreatePlan(in PlanInput, nowNs int64) (PlanView, e
 	if s == nil || s.Engine == nil {
 		return PlanView{}, internal("no state engine", nil)
 	}
+	s.planWriteMu.Lock()
+	defer s.planWriteMu.Unlock()
 	plan, svcErr := planFromInput(in, nowNs)
 	if svcErr != nil {
 		return PlanView{}, svcErr
@@ -154,6 +158,8 @@ func (s *ControlPlaneService) UpdatePlan(id string, patchJSON json.RawMessage, n
 	if s == nil || s.Engine == nil {
 		return PlanView{}, internal("no state engine", nil)
 	}
+	s.planWriteMu.Lock()
+	defer s.planWriteMu.Unlock()
 	patch, svcErr := parseMergePatch(patchJSON)
 	if svcErr != nil {
 		return PlanView{}, svcErr
@@ -231,6 +237,11 @@ func (s *ControlPlaneService) UpdatePlan(id string, patchJSON json.RawMessage, n
 	} else if ok {
 		updated.Status = value
 	}
+	if value, ok, svcErr := patch.optionalBool("is_hidden"); svcErr != nil {
+		return PlanView{}, svcErr
+	} else if ok {
+		updated.IsHidden = value
+	}
 	if value, ok, svcErr := patch.optionalBool("apply_to_existing"); svcErr != nil {
 		return PlanView{}, svcErr
 	} else if ok {
@@ -243,8 +254,14 @@ func (s *ControlPlaneService) UpdatePlan(id string, patchJSON json.RawMessage, n
 	if svcErr := validatePlan(updated); svcErr != nil {
 		return PlanView{}, svcErr
 	}
-	if err := s.Engine.UpsertPlan(updated); err != nil {
-		return PlanView{}, mapPlanWriteError(err)
+	if err := s.Engine.UpdatePlan(updated, *existing); err != nil {
+		if errors.Is(err, state.ErrNotFound) {
+			return PlanView{}, notFound("plan not found")
+		}
+		if errors.Is(err, state.ErrConflict) {
+			return PlanView{}, conflict("the plan changed or its name is already in use; reload it and retry")
+		}
+		return PlanView{}, internal("update plan", err)
 	}
 
 	counts, err := s.activeUserCounts()
@@ -280,6 +297,8 @@ func (s *ControlPlaneService) DeletePlan(id string) error {
 	if s == nil || s.Engine == nil {
 		return internal("no state engine", nil)
 	}
+	s.planWriteMu.Lock()
+	defer s.planWriteMu.Unlock()
 	if _, err := s.Engine.GetPlan(id); err != nil {
 		return mapPlanLookupError(err)
 	}
@@ -409,6 +428,7 @@ func planFromInput(in PlanInput, nowNs int64) (model.Plan, *ServiceError) {
 		MaxKeys:         in.MaxKeys,
 		DurationDays:    in.DurationDays,
 		PriceMicro:      in.PriceMicro,
+		IsHidden:        in.IsHidden,
 		Status:          strings.TrimSpace(in.Status),
 		CreatedAtNs:     nowNs,
 		UpdatedAtNs:     nowNs,

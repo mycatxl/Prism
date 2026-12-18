@@ -127,6 +127,12 @@ test("the pill shape is reserved for Badge", () => {
   assert.deepEqual(offenders, [], `only Badge may round fully, found: ${offenders.join(", ")}`);
 });
 
+test("account menu owns focus restoration when route navigation unmounts the menu", () => {
+  const source = read("../src/components/AppShell.tsx");
+  assert.match(source, /onCloseAutoFocus=/, "the account menu must restore focus when Radix suppresses its default after outside interaction");
+  assert.match(source, /triggerRef\.current\?\.focus/, "the account menu must focus its own trigger before route effects move focus");
+});
+
 test("drawers use Radix Dialog portals with an overlay and content", () => {
   for (const relative of [
     "../src/components/control-plane/Primitives.tsx",

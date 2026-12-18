@@ -33,3 +33,5 @@ export {
   type Tone,
 } from "./Primitives";
 export { ControlToastContainer, ControlToastContainer as ToastContainer } from "./Toast";
+export { Disclosure } from "./Disclosure";
+export { AccessKeySecretDialog } from "./AccessKeySecretDialog";

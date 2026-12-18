@@ -3,33 +3,29 @@
 # 实测两条 title 都返回 301 + Location: https://www.netflix.com/jp-en/title/<id>，响应体 0 字节：
 #   - 80100172  Netflix 自制剧（Dark）
 #   - 70143836  非自制剧（Breaking Bad）
-# 两条都能重定向 => available；只有自制剧能重定向 => region_limited；
-# 403/451 或既不是 200 也不是重定向 => blocked。
-# 301 没有正文，地区只能从 Location 的 /xx-en/ 前缀取，所以 region 用 header_regex 而不是 body_regex。
+# Availability requires successful original-title and licensed-title
+# responses. Explicit refusals, challenges and transport failures are not access.
 #
-# 流量上限（2026-10-02 用 208 个真实节点复核后下调）：本机出口观测到的是 301 + 0 字节响应体，
-# 但真实节点上不少响应是 200 的完整页面，于是两个 step 各自把 262144 的上限读满——实测 116 个
-# 请求的响应体均值 251523、中位数 262144、最大 262144，折合每节点约 137 KB。
-# 而这条规则的 outcomes **只读状态码**（status_in / status_not_in）、region **只读 Location 头**，
-# 正文一个字节都不用。所以两个 step 的上限都从 262144 降到 8192（与 gemini / google_captcha 同口径），
-# 每个节点每次省约 133 KB。
+
+# 正文上限保留在 8192 字节，用于识别 title service shell 和已知 challenge 标记；
+# redirect history 另存用于区域提取，final_url_regex 约束最终入口。
 #
-# 注意：一个 when 只能引用一个 step（matcher 是 AND 语义但共享同一个 step 字段），
-# 所以先按 original 排除彻底不可用，再按 licensed 区分 available 与 region_limited。
+# Only successfully followed title pages with a service response count as
+# available; the initial redirect location is still retained for region data.
 id: netflix
-version: 1
+version: 2
 name: Netflix
 category: video
 enabled: true
 ttl: 12h
 timeout: 15s
-calibrated: 'calibrated 2026-09-25 (real 301 with an empty body; region read from the Location "/jp-en/" prefix); max_body_bytes trimmed to 8192 on 2026-10-02 (no matcher reads the body)'
+calibrated: 'Reachability semantics: both title routes must return a final HTTP 200 response containing Netflix service content; challenges and failures are not available'
 steps:
   - id: original
     request:
       method: GET
       url: https://www.netflix.com/title/80100172
-      follow_redirects: false
+      follow_redirects: true
       headers:
         Accept-Language: "en-US,en;q=0.9"
         User-Agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 Prism/1.0"
@@ -38,22 +34,51 @@ steps:
     request:
       method: GET
       url: https://www.netflix.com/title/70143836
-      follow_redirects: false
+      follow_redirects: true
       headers:
         Accept-Language: "en-US,en;q=0.9"
         User-Agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 Prism/1.0"
       max_body_bytes: 8192
 outcomes:
-  - when: {step: original, status_in: [403, 451]}
+  - when: {step: original, status_in: [200], body_contains: "challenge-platform"}
+    outcome: captcha
+  - when: {step: original, status_in: [200], body_contains: "g-recaptcha"}
+    outcome: captcha
+  - when: {step: original, status_in: [200], body_contains: "Just a moment"}
+    outcome: captcha
+  - when: {step: original, status_in: [403]}
     outcome: blocked
-  - when: {step: original, status_not_in: [200, 301, 302, 307]}
-    outcome: blocked
-  # 2026-09-25 实测：可用节点对两个 title 都回 301，所以 301/302/307 与 200 一样判 available。
-  - when: {step: licensed, status_in: [200, 301, 302, 307]}
-    outcome: available
-  - when: {step: licensed, status_in: [403, 404]}
+  - when: {step: original, status_in: [429]}
+    outcome: captcha
+  - when: {step: licensed, status_in: [200], body_contains: "challenge-platform"}
+    outcome: captcha
+  - when: {step: licensed, status_in: [200], body_contains: "g-recaptcha"}
+    outcome: captcha
+  - when: {step: licensed, status_in: [200], body_contains: "Just a moment"}
+    outcome: captcha
+  - when: {step: original, status_in: [200], body_regex: '(?is)<main\b[^>]*>\s*Service unavailable\b'}
+    outcome: unknown
+  - when: {step: licensed, status_in: [200], body_regex: '(?is)<main\b[^>]*>\s*Service unavailable\b'}
+    outcome: unknown
+  - when: {step: licensed, status_in: [429]}
+    outcome: captcha
+  - when: {step: original, status_in: [451]}
     outcome: region_limited
-  - when: {step: original, error: timeout}
+  - when:
+      all_steps: [original, licensed]
+      status_in: [200]
+      step_body_regex:
+        original: '(?is)<title>[^<]*Dark[^<]*\|\s*Netflix[^<]*</title>.*data-uia="title-info"[^>]*>[^<]*Dark'
+        licensed: '(?is)<title>[^<]*Breaking Bad[^<]*\|\s*Netflix[^<]*</title>.*data-uia="title-info"[^>]*>[^<]*Breaking Bad'
+      final_url_regex:
+        original: '(?i)^https://(?:www\.)?netflix\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?title/80100172/?(?:[?#].*)?$'
+        licensed: '(?i)^https://(?:www\.)?netflix\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?title/70143836/?(?:[?#].*)?$'
+    outcome: available
+  - when: {step: licensed, status_in: [403, 404, 451]}
+    outcome: region_limited
+  - when: {step: original, error: any}
+    outcome: error
+  - when: {step: licensed, error: any}
     outcome: error
 default: unknown
 region:

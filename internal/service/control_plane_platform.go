@@ -392,6 +392,10 @@ func validateQualityPolicy(policy model.QualityPolicy) *ServiceError {
 		if !validCheckID(id) {
 			return invalidArg("quality_policy.required_checks: " + strconv.Quote(id) + " is not a valid check id")
 		}
+		if policy.RequiredChecks[id] != "" && policy.RequiredChecks[id] != "available" {
+			return invalidArg("quality_policy.required_checks." + id + ": service admission requires available")
+		}
+		policy.RequiredChecks[id] = "available"
 	}
 	return nil
 }
@@ -1315,6 +1319,17 @@ type PlatformFacetSubscription struct {
 	NodeCount int    `json:"node_count"`
 }
 
+// PlatformFacetCheck lists outcomes currently carried by nodes for one check.
+type PlatformFacetCheck struct {
+	ID       string   `json:"id"`
+	Outcomes []string `json:"outcomes"`
+}
+
+type PlatformFacetHealthStatus struct {
+	ID    string `json:"id"`
+	Count int    `json:"count"`
+}
+
 // PlatformNodeFacets is the inventory-derived option list of the platform
 // node-selection form. Every value here is a value the live pool actually
 // carries, so the operator can only pick criteria that can match something.
@@ -1323,14 +1338,25 @@ type PlatformFacetSubscription struct {
 // (previewScanLimit entries); TotalNodes is the pool size, and Scanned reports
 // how many of them the option sets were derived from.
 type PlatformNodeFacets struct {
-	TotalNodes    int                         `json:"total_nodes"`
-	Scanned       int                         `json:"scanned"`
-	Truncated     bool                        `json:"truncated"`
-	Regions       []string                    `json:"regions"`
-	IPTypes       []string                    `json:"ip_types"`
-	PurityBands   []string                    `json:"purity_bands"`
-	Protocols     []string                    `json:"protocols"`
-	Subscriptions []PlatformFacetSubscription `json:"subscriptions"`
+	TotalNodes     int                         `json:"total_nodes"`
+	Scanned        int                         `json:"scanned"`
+	Truncated      bool                        `json:"truncated"`
+	Regions        []string                    `json:"regions"`
+	IPTypes        []string                    `json:"ip_types"`
+	PurityBands    []string                    `json:"purity_bands"`
+	Protocols      []string                    `json:"protocols"`
+	QualityStates  []string                    `json:"quality_states"`
+	Verdicts       []string                    `json:"verdicts"`
+	Confidences    []string                    `json:"confidences"`
+	Countries      []string                    `json:"countries"`
+	NativeValues   []string                    `json:"native_values"`
+	HasEgressIP    []bool                      `json:"has_egress_ip"`
+	PurityStates   []string                    `json:"purity_states"`
+	LatencyPresets []string                    `json:"latency_presets"`
+	Checks         []PlatformFacetCheck        `json:"checks"`
+	CheckVersions  map[string]int              `json:"-"`
+	HealthStatuses []PlatformFacetHealthStatus `json:"health_statuses"`
+	Subscriptions  []PlatformFacetSubscription `json:"subscriptions"`
 }
 
 // PlatformNodeFacets reports the option lists the platform form offers.
@@ -1339,19 +1365,55 @@ func (s *ControlPlaneService) PlatformNodeFacets() (PlatformNodeFacets, error) {
 		return PlatformNodeFacets{}, internal("platform node facets", fmt.Errorf("service not initialized"))
 	}
 	out := PlatformNodeFacets{
-		TotalNodes:  s.Pool.Size(),
-		Regions:     []string{},
-		IPTypes:     []string{},
-		PurityBands: []string{},
-		Protocols:   []string{},
+		TotalNodes:     s.Pool.Size(),
+		Regions:        []string{},
+		IPTypes:        []string{},
+		PurityBands:    []string{},
+		Protocols:      []string{},
+		QualityStates:  []string{},
+		Verdicts:       []string{},
+		Confidences:    []string{},
+		Countries:      []string{},
+		NativeValues:   []string{},
+		HasEgressIP:    []bool{},
+		PurityStates:   []string{},
+		LatencyPresets: []string{},
+		Checks:         []PlatformFacetCheck{},
+		CheckVersions:  map[string]int{},
+		HealthStatuses: []PlatformFacetHealthStatus{},
 	}
 	geoLookup := s.geoLookupFunc()
-	snap := s.intelProjection()
 	regions := map[string]struct{}{}
 	ipTypes := map[string]struct{}{}
 	bands := map[string]struct{}{}
 	protocols := map[string]struct{}{}
+	qualityStates := map[string]struct{}{}
+	verdicts := map[string]struct{}{}
+	confidences := map[string]struct{}{}
+	countries := map[string]struct{}{}
+	nativeValues := map[string]struct{}{}
+	hasEgressIP := map[bool]struct{}{}
+	latencyPresets := map[string]struct{}{}
+	availableChecks := map[string]struct{}{}
+	checkVersions := map[string]int{}
+	if s.Intel != nil {
+		if engine := s.Intel.CheckEngine(); engine != nil {
+			versions := engine.CheckVersionsSnapshot()
+			checkVersions = versions
+		}
+	}
+	out.CheckVersions = checkVersions
+	purityStates := map[string]struct{}{}
+	healthCounts := map[string]int{}
 	subCounts := map[string]int{}
+	now := time.Now().UTC()
+	subLookup := s.Pool.MakeSubLookup()
+	var latencyAuthorities []string
+	if s.RuntimeCfg != nil {
+		if cfg := s.RuntimeCfg.Load(); cfg != nil {
+			latencyAuthorities = cfg.LatencyAuthorities
+		}
+	}
 
 	s.Pool.Range(func(h node.Hash, entry *node.NodeEntry) bool {
 		if out.Scanned >= previewScanLimit {
@@ -1365,12 +1427,79 @@ func (s *ControlPlaneService) PlatformNodeFacets() (PlatformNodeFacets, error) {
 		if protocol := strings.TrimSpace(entry.Protocol); protocol != "" {
 			protocols[protocol] = struct{}{}
 		}
-		if lite, ok := assessmentOfEntry(entry, snap); ok {
-			ipTypes[intel.IPTypeName(lite.IPType)] = struct{}{}
-			bands[intel.BandName(lite.Band)] = struct{}{}
+		intelView := s.nodeIntel(entry, now)
+		qualityStates[s.nodeQuality(entry.GetEgressIP(), h.Hex()).State] = struct{}{}
+		if intelView.PurityScore == nil {
+			purityStates["unrated"] = struct{}{}
+		} else {
+			purityStates["rated"] = struct{}{}
+		}
+		if intelView.State != IntelStateUnassessed {
+			ipTypes[intelView.IPType] = struct{}{}
+			bands[intelView.PurityBand] = struct{}{}
+			verdicts[intelView.Verdict] = struct{}{}
+			if intelView.Verdict == "review" || intelView.Verdict == "conflicting" {
+				bands["review"] = struct{}{}
+			}
+			for _, threshold := range []string{"low", "medium", "high"} {
+				if intelConfidenceRank(intelView.Confidence) >= intelConfidenceRank(threshold) {
+					confidences[threshold] = struct{}{}
+				}
+			}
+			if intelView.Native != nil {
+				nativeValues[strconv.FormatBool(*intelView.Native)] = struct{}{}
+			}
+			if intelView.Country != "" {
+				countries[strings.ToUpper(intelView.Country)] = struct{}{}
+			}
+		}
+		if s.Intel != nil && entry.GetEgressIP().IsValid() {
+			current := s.Intel.Snapshot().CurrentNodeChecks(h.Hex(), entry.GetEgressIP(), checkVersions, now)
+			for id := range current {
+				availableChecks[id] = struct{}{}
+			}
+		}
+		hasEgressIP[entry.GetEgressIP().IsValid()] = struct{}{}
+		disabled := entry.IsDisabledBySubscriptions(subLookup)
+		hasOutbound := entry.HasOutbound()
+		circuitOpen := entry.CircuitOpenSince.Load() > 0
+		if disabled {
+			healthCounts["disabled"]++
+		} else {
+			if !hasOutbound {
+				healthCounts["error"]++
+			}
+			if hasOutbound && circuitOpen {
+				healthCounts["circuit_open"]++
+			}
+			if hasOutbound && !circuitOpen {
+				healthCounts["healthy"]++
+			}
+		}
+		if len(latencyAuthorities) > 0 {
+			if latency, measured := node.AverageEWMAForDomainsMs(entry, latencyAuthorities); measured && latency > 0 {
+				if latency < 150 {
+					latencyPresets["excellent"] = struct{}{}
+				}
+				if latency < 300 {
+					latencyPresets["usable"] = struct{}{}
+				} else {
+					latencyPresets["slow"] = struct{}{}
+				}
+			}
 		}
 		for _, subID := range entry.SubscriptionIDs() {
-			subCounts[subID]++
+			if s.SubMgr == nil {
+				continue
+			}
+			sub := s.SubMgr.Lookup(subID)
+			if sub == nil {
+				continue
+			}
+			managed, ok := sub.ManagedNodes().LoadNode(h)
+			if ok && !managed.Evicted {
+				subCounts[subID]++
+			}
 		}
 		return true
 	})
@@ -1379,6 +1508,35 @@ func (s *ControlPlaneService) PlatformNodeFacets() (PlatformNodeFacets, error) {
 	out.IPTypes = sortedKeys(ipTypes)
 	out.PurityBands = sortedKeys(bands)
 	out.Protocols = sortedKeys(protocols)
+	out.QualityStates = sortedKeys(qualityStates)
+	out.Verdicts = sortedKeys(verdicts)
+	out.Confidences = sortedKeys(confidences)
+	out.Countries = sortedKeys(countries)
+	out.NativeValues = sortedKeys(nativeValues)
+	out.LatencyPresets = sortedKeys(latencyPresets)
+	out.PurityStates = sortedKeys(purityStates)
+	for value := range hasEgressIP {
+		out.HasEgressIP = append(out.HasEgressIP, value)
+	}
+	sort.Slice(out.HasEgressIP, func(i, j int) bool { return !out.HasEgressIP[i] && out.HasEgressIP[j] })
+	checkIDs := make([]string, 0, len(availableChecks))
+	for id := range availableChecks {
+		checkIDs = append(checkIDs, id)
+	}
+	sort.Strings(checkIDs)
+	for _, id := range checkIDs {
+		out.Checks = append(out.Checks, PlatformFacetCheck{ID: id, Outcomes: []string{"available"}})
+	}
+	statusIDs := make([]string, 0, len(healthCounts))
+	for id, count := range healthCounts {
+		if count > 0 {
+			statusIDs = append(statusIDs, id)
+		}
+	}
+	sort.Strings(statusIDs)
+	for _, id := range statusIDs {
+		out.HealthStatuses = append(out.HealthStatuses, PlatformFacetHealthStatus{ID: id, Count: healthCounts[id]})
+	}
 
 	// Every registered subscription is offered, with the number of pool nodes
 	// that reference it: a subscription with node_count 0 is listed honestly

@@ -435,11 +435,16 @@ func (s *Service) syncNodeChecks(ctx context.Context, nodeHash string) {
 	if err != nil {
 		return
 	}
+	// CheckEngine.Run may hot-reload rules. Refresh enabled versions before
+	// publishing result rows so old positives cannot survive a reload.
+	s.syncCheckVersions()
 	for _, row := range rows {
 		s.snapshot.SetCheck(row.NodeHash, row.CheckID, OutcomeLite{
-			Outcome:    OutcomeCode(row.Outcome),
-			ValidUntil: row.ValidUntilNs,
-			ObservedAt: row.ObservedAtNs,
+			Outcome:      OutcomeCode(row.Outcome),
+			CheckVersion: row.CheckVersion,
+			EgressIP:     row.EgressIP,
+			ValidUntil:   row.ValidUntilNs,
+			ObservedAt:   row.ObservedAtNs,
 		})
 	}
 }
@@ -609,7 +614,19 @@ func (s *Service) Stop() {
 // ReloadSnapshot rebuilds the projection from intel.db ( it is only a cache
 // and must be fully reconstructible after a restart).
 func (s *Service) ReloadSnapshot(ctx context.Context) error {
+	if s != nil && s.checkEngine != nil {
+		s.syncCheckVersions()
+	}
 	return s.snapshot.LoadFrom(ctx, s.store)
+}
+
+// syncCheckVersions publishes only currently enabled rules; stored results do
+// not establish rule freshness themselves.
+func (s *Service) syncCheckVersions() {
+	if s == nil || s.snapshot == nil || s.checkEngine == nil {
+		return
+	}
+	s.snapshot.SetCheckEngine(s.checkEngine)
 }
 
 // RecordAssessment persists an assessment and updates the projection.
@@ -627,9 +644,11 @@ func (s *Service) RecordCheck(ctx context.Context, row store.NodeCheck) error {
 		return err
 	}
 	s.snapshot.SetCheck(row.NodeHash, row.CheckID, OutcomeLite{
-		Outcome:    OutcomeCode(row.Outcome),
-		ValidUntil: row.ValidUntilNs,
-		ObservedAt: row.ObservedAtNs,
+		Outcome:      OutcomeCode(row.Outcome),
+		CheckVersion: row.CheckVersion,
+		EgressIP:     row.EgressIP,
+		ValidUntil:   row.ValidUntilNs,
+		ObservedAt:   row.ObservedAtNs,
 	})
 	return nil
 }

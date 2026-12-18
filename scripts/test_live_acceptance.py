@@ -2,6 +2,7 @@
 
 import contextlib
 import copy
+import datetime as dt
 import io
 import json
 import os
@@ -13,6 +14,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from urllib.parse import parse_qs
 from unittest.mock import patch
 
 import live_acceptance as live
@@ -240,6 +242,46 @@ class AcceptanceTests(unittest.TestCase):
         with patch.object(self.runner, "api", return_value={"items": [row, row]}):
             with self.assertRaisesRegex(live.Rejected, "LOG_AMBIGUOUS"):
                 self.runner.correlate("http", live.TRACE_URL, "account", started)
+
+    def test_future_dated_exact_log_survives_local_clock_step_back(self):
+        started = live.stamp()
+        started_ts = live.timestamp(started)
+        future = dt.datetime.fromtimestamp(started_ts + 1, dt.timezone.utc).isoformat()
+        row = {"id": "clock-step-log", "account": "clock-step", "platform_id": "default-platform",
+               "proxy_type": 1, "target_host": "cloudflare.com:443", "node_hash": "a" * 32,
+               "egress_ip": self.runner.m["expected_egress"], "net_ok": True, "prism_error": "", "ts": future}
+        with patch.object(self.runner, "api", return_value={"items": [row]}), \
+                patch.object(live.time, "time", return_value=started_ts):
+            self.assertEqual(self.runner.correlate("http", live.TRACE_URL, "clock-step", started),
+                             "clock-step-log")
+
+    def test_log_filter_allows_small_service_clock_lag(self):
+        started = live.stamp()
+        started_ts = live.timestamp(started)
+        earlier = dt.datetime.fromtimestamp(started_ts - 1, dt.timezone.utc).isoformat()
+        row = {"id": "clock-lag-log", "account": "clock-lag", "platform_id": "default-platform",
+               "proxy_type": 1, "target_host": "cloudflare.com:443", "node_hash": "a" * 32,
+               "egress_ip": self.runner.m["expected_egress"], "net_ok": True, "prism_error": "", "ts": earlier}
+        calls = []
+        with patch.object(self.runner, "api", side_effect=lambda path: calls.append(path) or {"items": [row]}):
+            self.assertEqual(self.runner.correlate("http", live.TRACE_URL, "clock-lag", started),
+                             "clock-lag-log")
+        requested_from = parse_qs(calls[0].split("?", 1)[1])["from"][0]
+        self.assertEqual(live.timestamp(requested_from), started_ts - live.CLOCK_SKEW_TOLERANCE_SECONDS)
+
+    def test_log_correlation_rejects_timestamps_outside_clock_skew_window(self):
+        started = live.stamp()
+        started_ts = live.timestamp(started)
+        for delta in (-61, 61):
+            with self.subTest(delta=delta):
+                row = {"id": f"outside-window-{delta}", "account": "outside-window",
+                       "platform_id": "default-platform", "proxy_type": 1,
+                       "target_host": "cloudflare.com:443", "node_hash": "a" * 32,
+                       "egress_ip": self.runner.m["expected_egress"], "net_ok": True, "prism_error": "",
+                       "ts": dt.datetime.fromtimestamp(started_ts + delta, dt.timezone.utc).isoformat()}
+                with patch.object(self.runner, "api", return_value={"items": [row]}):
+                    with self.assertRaisesRegex(live.Rejected, "LOG_CORRELATION_FAILED"):
+                        self.runner.correlate("http", live.TRACE_URL, "outside-window", started)
 
     def test_no_log_cannot_turn_timeout_into_success(self):
         self.runner.deadline = time.monotonic() - 1

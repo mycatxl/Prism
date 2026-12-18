@@ -45,6 +45,10 @@ const DefaultHotReload = 60 * time.Second
 // node's own step timeout starts counting while it waits.
 const DefaultConcurrencyPerCheck = 512
 
+// maxHTTPRequestsPerStep counts the initial request and every followed
+// redirect request. The redirect callback refuses an eleventh request.
+const maxHTTPRequestsPerStep = 10
+
 // Error codes of a rule that was selected but never executed. They are not
 // failures of the node: Run returns them as OutcomeError results, and the caller
 // has to turn them back into a lossless retry instead of storing a node_checks
@@ -106,12 +110,16 @@ type Options struct {
 
 // Engine holds the loaded rules and runs them.
 type Engine struct {
-	mu        sync.RWMutex
-	rules     map[string]*Rule
-	order     []string
-	loadErrs  []error
-	lastLoad  time.Time
-	builtinFS fs.FS
+	reloadMu               sync.Mutex
+	mu                     sync.RWMutex
+	rules                  map[string]*Rule
+	order                  []string
+	loadErrs               []error
+	lastLoad               time.Time
+	checkVersions          map[string]int
+	checkVersionGeneration uint64
+	effectiveEnabled       map[string]bool
+	builtinFS              fs.FS
 
 	userDir      string
 	enabled      EnabledSource
@@ -168,6 +176,9 @@ func NewEngine(opts Options) *Engine {
 // Reload re-reads the built-in and user rules. A user rule with the same id as a
 // built-in replaces it.
 func (e *Engine) Reload() error {
+	e.reloadMu.Lock()
+	defer e.reloadMu.Unlock()
+
 	builtinRules, builtinErrs := LoadFS(e.builtinFS, builtinDir, "builtin")
 	userRules, userErrs := LoadDir(e.userDir, "user")
 
@@ -188,11 +199,16 @@ func (e *Engine) Reload() error {
 	sort.Strings(order)
 
 	errs := append(append([]error{}, builtinErrs...), userErrs...)
+	checkVersions, effectiveEnabled := e.resolveCheckVersions(order, merged)
+
 	e.mu.Lock()
 	e.rules = merged
 	e.order = order
 	e.loadErrs = errs
 	e.lastLoad = e.now().UTC()
+	e.effectiveEnabled = effectiveEnabled
+	e.checkVersions = checkVersions
+	e.checkVersionGeneration++
 	e.mu.Unlock()
 	for _, err := range errs {
 		e.logf("[checks] %v", err)
@@ -244,6 +260,80 @@ func (e *Engine) Rule(id string) (*Rule, bool) {
 	return rule, ok
 }
 
+func (e *Engine) CheckVersionsSnapshot() map[string]int {
+	versions, _ := e.CheckVersionSnapshot()
+	return versions
+}
+
+// CheckVersionSnapshot returns the enabled rule versions and their publication
+// generation from immutable in-memory state. Database-backed EnabledSource is
+// consulted only while publishing a rule reload or an explicit toggle refresh.
+func (e *Engine) CheckVersionSnapshot() (map[string]int, uint64) {
+	if e == nil {
+		return nil, 0
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return cloneCheckVersions(e.checkVersions), e.checkVersionGeneration
+}
+
+// RefreshEnabledCheckVersions republishes effective rule versions after a
+// persisted check-enabled toggle. Calls are serialized with Reload, and the
+// source is read after acquiring that serialization lock so concurrent toggles
+// cannot publish out of order.
+func (e *Engine) RefreshEnabledCheckVersions() {
+	if e == nil {
+		return
+	}
+	e.reloadMu.Lock()
+	defer e.reloadMu.Unlock()
+
+	e.mu.RLock()
+	order := append([]string(nil), e.order...)
+	rules := make(map[string]*Rule, len(e.rules))
+	for id, rule := range e.rules {
+		rules[id] = rule
+	}
+	e.mu.RUnlock()
+	versions, effectiveEnabled := e.resolveCheckVersions(order, rules)
+
+	e.mu.Lock()
+	e.effectiveEnabled = effectiveEnabled
+	e.checkVersions = versions
+	e.checkVersionGeneration++
+	e.mu.Unlock()
+}
+
+func (e *Engine) resolveCheckVersions(order []string, rules map[string]*Rule) (map[string]int, map[string]bool) {
+	versions := make(map[string]int, len(order))
+	effective := make(map[string]bool, len(order))
+	for _, id := range order {
+		rule := rules[id]
+		if rule == nil {
+			continue
+		}
+		enabled := rule.Enabled
+		if e.enabled != nil {
+			if value, found := e.enabled.CheckEnabled(id); found {
+				enabled = value
+			}
+		}
+		effective[id] = enabled
+		if enabled {
+			versions[id] = rule.Version
+		}
+	}
+	return versions, effective
+}
+
+func cloneCheckVersions(versions map[string]int) map[string]int {
+	copyVersions := make(map[string]int, len(versions))
+	for id, version := range versions {
+		copyVersions[id] = version
+	}
+	return copyVersions
+}
+
 // Rules lists every loaded rule with its effective enabled state.
 func (e *Engine) Rules() []RuleInfo {
 	e.mu.RLock()
@@ -263,22 +353,12 @@ func (e *Engine) Rules() []RuleInfo {
 		}
 		out = append(out, RuleInfo{
 			ID: rule.ID, Version: rule.Version, Name: rule.Name, Category: rule.Category,
-			Enabled: e.enabledRule(rule), Source: rule.Source, Path: path, Steps: steps,
+			Enabled: e.effectiveEnabled[id], Source: rule.Source, Path: path, Steps: steps,
 			TTL: rule.TTLOr().String(), Timeout: rule.TimeoutOr().String(),
 			Calibrated: rule.Calibrated,
 		})
 	}
 	return out
-}
-
-// enabledRule resolves the effective enabled flag of one rule.
-func (e *Engine) enabledRule(rule *Rule) bool {
-	if e.enabled != nil {
-		if enabled, found := e.enabled.CheckEnabled(rule.ID); found {
-			return enabled
-		}
-	}
-	return rule.Enabled
 }
 
 // RunRequest selects what to execute for one node.
@@ -350,9 +430,10 @@ func (e *Engine) selectRules(ids []string) []*Rule {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	var out []*Rule
+	enabledByID := e.effectiveEnabled
 	if len(ids) == 0 {
 		for _, id := range e.order {
-			if rule := e.rules[id]; rule != nil && e.enabledRule(rule) {
+			if rule := e.rules[id]; rule != nil && enabledByID[id] {
 				out = append(out, rule)
 			}
 		}
@@ -366,7 +447,7 @@ func (e *Engine) selectRules(ids []string) []*Rule {
 		if _, ok := wanted[id]; !ok {
 			continue
 		}
-		if rule := e.rules[id]; rule != nil && e.enabledRule(rule) {
+		if rule := e.rules[id]; rule != nil && enabledByID[id] {
 			out = append(out, rule)
 		}
 	}
@@ -417,6 +498,7 @@ func stripeIndex(key string) uint32 {
 type stepResult struct {
 	ID          string
 	Status      int
+	FinalURL    string
 	Header      http.Header
 	Body        string
 	Connected   bool
@@ -460,6 +542,12 @@ func (e *Engine) runRule(ctx context.Context, rule *Rule, req RunRequest) Result
 			failed = outcome.Unavailable
 		}
 	}
+	for _, step := range rule.Steps {
+		if request := step.Request; request != nil && request.FollowRedirects {
+			steps[step.ID] = applyRedirectHistory(steps[step.ID])
+			detail[step.ID] = stepDetail(steps[step.ID])
+		}
+	}
 	result.Detail = detail
 	result.LatencyMs = int(time.Since(start).Milliseconds())
 
@@ -477,6 +565,16 @@ func (e *Engine) runRule(ctx context.Context, rule *Rule, req RunRequest) Result
 		result.Region = extractRegion(rule.Region, steps)
 	}
 	return result
+}
+
+func applyRedirectHistory(step stepResult) stepResult {
+	if step.Header == nil {
+		return step
+	}
+	if values := step.Header.Values("X-Prism-Redirect-History"); len(values) > 1 {
+		step.Header.Set("X-Prism-Redirect-History", strings.Join(values, "\n"))
+	}
+	return step
 }
 
 // StepDetail is the bounded per-step summary stored in node_checks.detail_json.
@@ -552,8 +650,18 @@ func (e *Engine) executeRequest(ctx context.Context, step Step, ob adapter.Outbo
 		req.Header.Set(name, value)
 	}
 	client := nodeClient(ob, 0)
+	if e != nil && e.clientCreate != nil {
+		client = e.clientCreate(ob)
+	}
+	var redirectLocations []string
 	if request.FollowRedirects {
-		client.CheckRedirect = nil
+		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxHTTPRequestsPerStep {
+				return fmt.Errorf("redirect chain exceeded the maximum of %d total requests: %w", maxHTTPRequestsPerStep, http.ErrUseLastResponse)
+			}
+			redirectLocations = append(redirectLocations, req.URL.String())
+			return nil
+		}
 	}
 	start := e.now()
 	resp, err := client.Do(req)
@@ -582,7 +690,16 @@ func (e *Engine) executeRequest(ctx context.Context, step Step, ob adapter.Outbo
 		outcome.Truncated = true
 	}
 	outcome.Status = resp.StatusCode
+	if resp.Request != nil && resp.Request.URL != nil {
+		outcome.FinalURL = resp.Request.URL.String()
+	}
 	outcome.Header = resp.Header.Clone()
+	if len(redirectLocations) > 0 {
+		if outcome.Header == nil {
+			outcome.Header = make(http.Header)
+		}
+		outcome.Header.Set("X-Prism-Redirect-History", strings.Join(redirectLocations, "\n"))
+	}
 	outcome.Body = string(raw)
 	outcome.BodyBytes = len(raw)
 	if outcome.ErrKind == "" && outcome.Unavailable == "" {
@@ -633,6 +750,27 @@ func classifyDialError(ctx context.Context, err error) string {
 // matches evaluates one outcome condition against the executed steps.
 func matches(candidate OutcomeCase, steps map[string]stepResult) bool {
 	when := candidate.When
+	for id, re := range candidate.finalURLRegex {
+		step, ok := steps[id]
+		if !ok || step.FinalURL == "" || !re.MatchString(step.FinalURL) {
+			return false
+		}
+	}
+	for id, re := range candidate.stepBodyRegex {
+		step, ok := steps[id]
+		if !ok || !re.MatchString(step.Body) {
+			return false
+		}
+	}
+	if len(when.AllSteps) > 0 {
+		for _, id := range when.AllSteps {
+			step, ok := steps[id]
+			if !ok || !matchesStep(When{StatusIn: when.StatusIn, StatusNotIn: when.StatusNotIn, HeaderContains: when.HeaderContains, HeaderRegex: when.HeaderRegex, BodyContains: when.BodyContains, BodyContainsAll: when.BodyContainsAll, BodyNotContain: when.BodyNotContain, BodyRegex: when.BodyRegex, RedirectHost: when.RedirectHost, Connected: when.Connected, Error: when.Error}, step, candidate) {
+				return false
+			}
+		}
+		return true
+	}
 	if when.Step == "" {
 		// A condition without a step only makes sense for the tcp "connected"
 		// and "error" checks; evaluate them against every step.
@@ -678,6 +816,11 @@ func matchesStep(when When, step stepResult, candidate OutcomeCase) bool {
 	}
 	if when.BodyContains != "" && !strings.Contains(step.Body, when.BodyContains) {
 		return false
+	}
+	for _, needle := range when.BodyContainsAll {
+		if !strings.Contains(step.Body, needle) {
+			return false
+		}
 	}
 	if when.BodyNotContain != "" && strings.Contains(step.Body, when.BodyNotContain) {
 		return false
@@ -745,7 +888,11 @@ func extractRegion(spec *RegionSpec, steps map[string]stepResult) string {
 		}
 	}
 	for _, pattern := range spec.headerRegex {
-		if region := regionFromMatch(pattern.re.FindStringSubmatch(step.Header.Get(pattern.name))); region != "" {
+		value := step.Header.Get(pattern.name)
+		if pattern.name == "Location" {
+			value = value + "\n" + step.Header.Get("X-Prism-Redirect-History")
+		}
+		if region := regionFromMatch(pattern.re.FindStringSubmatch(value)); region != "" {
 			return region
 		}
 	}
