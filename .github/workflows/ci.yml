@@ -127,7 +127,7 @@ jobs:
           expect "healthz" 200 "$(code http://127.0.0.1:2260/healthz)"
           expect "UI" 200 "$(code http://127.0.0.1:2260/ui/)"
           # Use loopback Host to satisfy cookie host policy across the Docker bridge.
-          expect "API rejects a request without a session" 401 "$(code -H 'Host: localhost:2260' http://[IP]:2260/api/v1/system/info)"
+          expect "API rejects a request without a session" 401 "$(code -H 'Host: localhost:2260' http://localhost:2260/api/v1/system/info)"
           # Curl connects via host loopback so the actual server-side TCP peer is loopback.
           JAR="$(mktemp)"
           expect "login" 200 "$(code -c "$JAR" -H 'Content-Type: application/json' \
