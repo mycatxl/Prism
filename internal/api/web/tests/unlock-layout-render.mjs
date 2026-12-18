@@ -140,7 +140,7 @@ const jobs = jobsModule.renderJob(summary, translate);
 const criteria = renderCriteria();
 const nodeIntel = renderNodeIntel();
 const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>${css}</style></head><body><main style="max-width:1200px;margin:auto;padding:24px"><div class="visual-grid">${jobs}${criteria}${nodeIntel}</div></main><style>.visual-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:16px}body{background:var(--p-canvas);color:var(--p-ink)}.workspace-card__head{display:flex;align-items:center;padding:14px 16px}.workspace-card__title{margin:0}</style></body></html>`;
-const evidenceDir = process.env.PRISM_AUDIT_EVIDENCE_DIR || "/tmp/prism-unlock-audit-evidence/visual";
+const evidenceDir = process.env.PRISM_AUDIT_EVIDENCE_DIR || join(tmpdir(), "prism-unlock-audit-evidence");
 await mkdir(evidenceDir, { recursive: true });
 
 const browser = await chromium.launch({ headless: true });

@@ -230,6 +230,11 @@ func isSQLiteUniqueConstraint(err error) bool {
 	return false
 }
 
+func isSQLiteBusy(err error) bool {
+	var sqlErr *sqlite.Error
+	return errors.As(err, &sqlErr) && sqlErr.Code()&0xff == sqlite3.SQLITE_BUSY
+}
+
 // DeletePlatform removes a platform by ID.
 func (r *StateRepo) DeletePlatform(id string) error {
 	r.mu.Lock()

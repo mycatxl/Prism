@@ -1,6 +1,17 @@
-[English](README.md) | [简体中文](README_zh.md)
+[简体中文](README_zh.md) · [English](README.md) · [日本語](README_ja.md)
 
-# Prism
+<div align="center">
+  <img src="internal/api/web/public/prism-mark.svg" alt="Prism 标志" width="96">
+  <h1>Prism</h1>
+  <p><strong>单端口代理路由 · 多租户统一管理</strong></p>
+  <p>一个服务管理上游节点、粘性路由、代理鉴权与运维工作流。</p>
+  <p>
+    <a href="https://github.com/mycatxl/Prism/actions/workflows/ci.yml"><img alt="CI 状态" src="https://img.shields.io/github/actions/workflow/status/mycatxl/Prism/ci.yml?branch=main&label=CI"></a>
+    <a href="https://github.com/mycatxl/Prism/blob/main/LICENSE"><img alt="许可证：GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue.svg"></a>
+    <img alt="Go 1.27" src="https://img.shields.io/badge/Go-1.27-00ADD8?logo=go">
+  </p>
+  <p><a href="#快速开始">快速开始</a> · <a href="#协议与路由">代理协议</a> · <a href="#部署架构">部署架构</a> · <a href="#文档">文档导航</a></p>
+</div>
 
 **本次发布版本：v0.6.0** · 容器镜像：`ghcr.io/mycatxl/prism:0.6.0`
 
@@ -175,7 +186,7 @@ docs/                运维与验收指南
 
 ## 参与贡献
 
-提交拉取请求前运行 `make verify`、`make test-ui` 和 `make smoke`。保持改动范围明确，行为变化时更新相关运维文档。发布内容包含源码、测试、构建配置、两版 README、许可证及运维文档；凭据、私钥、`.env`、数据库、日志、生成的前端包和临时审计产物不进入提交。
+提交拉取请求前运行 `make verify`、`make test-ui` 和 `make smoke`。保持改动范围明确，行为变化时更新相关运维文档。发布内容包含源码、测试、构建配置、多语言 README、许可证及运维文档；生产环境凭据和真实私钥、`.env`、数据库、日志、生成的前端包及临时审计产物不得提交；测试专用的自签名密钥仅保留在 `testdata/` 中。
 
 ## 许可证
 

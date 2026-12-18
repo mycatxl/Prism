@@ -1,6 +1,17 @@
-[English](README.md) | [简体中文](README_zh.md)
+[English](README.md) · [简体中文](README_zh.md) · [日本語](README_ja.md)
 
-# Prism
+<div align="center">
+  <img src="internal/api/web/public/prism-mark.svg" alt="Prism" width="96">
+  <h1>Prism</h1>
+  <p><strong>Single-port proxy routing. Multi-tenant control.</strong></p>
+  <p>One service for upstream nodes, sticky routing, authenticated proxy access and operator workflows.</p>
+  <p>
+    <a href="https://github.com/mycatxl/Prism/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/mycatxl/Prism/ci.yml?branch=main&label=CI"></a>
+    <a href="https://github.com/mycatxl/Prism/blob/main/LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue.svg"></a>
+    <img alt="Go 1.27" src="https://img.shields.io/badge/Go-1.27-00ADD8?logo=go">
+  </p>
+  <p><a href="#quick-start">Quick start</a> · <a href="#protocols-and-routing">Protocols</a> · <a href="#deployment-architecture">Architecture</a> · <a href="#documentation">Documentation</a></p>
+</div>
 
 **Release target: v0.6.0** · Container image: `ghcr.io/mycatxl/prism:0.6.0`
 
@@ -175,7 +186,7 @@ docs/                operator and acceptance guides
 
 ## Contributing
 
-Run `make verify`, `make test-ui` and `make smoke` before opening a pull request. Keep changes scoped and update relevant operator documentation when behavior changes. Publish source, tests, build configuration, both READMEs, licenses and operator documentation. Keep credentials, private keys, `.env` files, databases, logs, generated bundles and temporary audit artifacts out of commits.
+Run `make verify`, `make test-ui` and `make smoke` before opening a pull request. Keep changes scoped and update relevant operator documentation when behavior changes. Publish source, tests, build configuration, all README translations, licenses and operator documentation. Keep production credentials and private keys, `.env` files, databases, logs, generated bundles and temporary audit artifacts out of commits; test-only self-signed key fixtures remain under `testdata/`.
 
 ## License
 

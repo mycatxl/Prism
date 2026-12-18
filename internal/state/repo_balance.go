@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 
 	"prism/internal/model"
 )
@@ -24,6 +25,8 @@ import (
 const balanceLedgerColumns = `id, user_id, delta_micro, balance_after_micro, reason,
 	ref_id, request_id, note, actor, created_at_ns`
 
+const balanceBeginBusyRetries = 2
+
 // ApplyBalanceDelta moves a user's balance by delta and records the movement.
 //
 // delta is signed: a credit is positive, a charge is negative. The row is
@@ -40,6 +43,10 @@ func (r *StateRepo) ApplyBalanceDelta(entry model.BalanceEntry) (model.BalanceEn
 	defer r.mu.Unlock()
 
 	tx, err := r.db.Begin()
+	for retry := 0; err != nil && isSQLiteBusy(err) && retry < balanceBeginBusyRetries; retry++ {
+		time.Sleep(time.Duration(retry+1) * 5 * time.Millisecond)
+		tx, err = r.db.Begin()
+	}
 	if err != nil {
 		return model.BalanceEntry{}, fmt.Errorf("begin balance change: %w", err)
 	}

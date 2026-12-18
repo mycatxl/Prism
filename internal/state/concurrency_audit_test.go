@@ -134,6 +134,55 @@ func TestConcurrentBalanceBurstAcrossIndependentHandles(t *testing.T) {
 	}
 }
 
+func TestBalanceChangeRetriesBusyBegin(t *testing.T) {
+	engine, dir, _ := newTestEngine(t)
+	mustInsertUser(t, engine.StateRepo, "u", "user")
+	if _, err := engine.StateRepo.db.Exec("PRAGMA busy_timeout=30"); err != nil {
+		t.Fatal(err)
+	}
+
+	other, err := OpenDB(dir + "/state.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if _, err := other.Exec("PRAGMA busy_timeout=30"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := other.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec("UPDATE users SET last_login_ns=1 WHERE id='u'"); err != nil {
+		_ = tx.Rollback()
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := engine.ApplyBalanceDelta(model.BalanceEntry{
+			ID: "entry", UserID: "u", DeltaMicro: 1, Reason: model.BalanceReasonAdminAdjust,
+		})
+		done <- err
+	}()
+	time.Sleep(80 * time.Millisecond)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("balance change did not resume after writer released: %v", err)
+	}
+
+	balance, err := engine.GetBalance("u")
+	if err != nil || balance != 1 {
+		t.Fatalf("balance=%d error=%v", balance, err)
+	}
+	ledger, err := engine.ListBalanceLedger("u", 0)
+	if err != nil || len(ledger) != 1 {
+		t.Fatalf("ledger=%d error=%v", len(ledger), err)
+	}
+}
+
 func TestConcurrentCacheFlushCannotResurrectDeletedNode(t *testing.T) {
 	engine, _, _ := newTestEngine(t)
 	captured, release := make(chan struct{}), make(chan struct{})

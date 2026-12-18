@@ -535,7 +535,12 @@ export function InspectorDrawer({ open, onOpenChange, title, eyebrow, children, 
             const target = restoreFocusTargetRef?.current ?? restoreFocusRef.current;
             restoreFocusRef.current = null;
             if (!target?.isConnected || target.hasAttribute("disabled")) return;
-            requestAnimationFrame(() => target.focus({ preventScroll: true }));
+            requestAnimationFrame(() => {
+              const ownerDocument = target.ownerDocument;
+              const activeElement = ownerDocument.activeElement;
+              if (activeElement && activeElement !== target && activeElement !== ownerDocument.body && activeElement !== ownerDocument.documentElement) return;
+              target.focus({ preventScroll: true });
+            });
           }}
         >
           <header className="workspace-drawer__head">
