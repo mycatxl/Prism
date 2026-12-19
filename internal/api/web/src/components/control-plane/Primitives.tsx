@@ -533,12 +533,14 @@ export function InspectorDrawer({ open, onOpenChange, title, eyebrow, children, 
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             const target = restoreFocusTargetRef?.current ?? restoreFocusRef.current;
+            const closingPanel = event.currentTarget as HTMLElement;
             restoreFocusRef.current = null;
             if (!target?.isConnected || target.hasAttribute("disabled")) return;
             requestAnimationFrame(() => {
               const ownerDocument = target.ownerDocument;
               const activeElement = ownerDocument.activeElement;
-              if (activeElement && activeElement !== target && activeElement !== ownerDocument.body && activeElement !== ownerDocument.documentElement) return;
+              const focusStayedInsideClosingPanel = activeElement && closingPanel.contains(activeElement);
+              if (activeElement && activeElement !== target && activeElement !== ownerDocument.body && activeElement !== ownerDocument.documentElement && !focusStayedInsideClosingPanel) return;
               target.focus({ preventScroll: true });
             });
           }}
