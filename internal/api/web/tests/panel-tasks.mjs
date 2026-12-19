@@ -87,7 +87,7 @@ export function registerPanelTaskChecks(check) {
     await expect(row).toHaveCount(0);
     await page.getByRole("button", { name: "清除筛选", exact: true }).first().click();
     await expect(page.getByRole("button", { name: '兜底规则 "*" 不可删除', exact: true })).toBeDisabled();
-  });
+  }, { requires: ["backend boots, inventory imports and the panel signs in"] });
 
   check("task: endpoint creation validates capabilities and persists edit and deletion", async ({ page, origin }) => {
     const reservation = http.createServer();

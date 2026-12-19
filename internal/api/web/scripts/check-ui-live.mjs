@@ -234,8 +234,8 @@ const RENDER_FAILURE_TITLE = "界面渲染失败";
 // ---------------------------------------------------------------------------
 
 const checks = [];
-function check(name, run) {
-  checks.push({ name, run });
+function check(name, run, { requires = [] } = {}) {
+  checks.push({ name, run, requires });
 }
 
 /**
@@ -2265,7 +2265,25 @@ try {
   const filter = process.env.PRISM_UI_CHECK_FILTER
     ? new RegExp(process.env.PRISM_UI_CHECK_FILTER, "i")
     : null;
-  const selectedChecks = filter ? checks.filter(({ name }) => filter.test(name)) : checks;
+  let selectedChecks = filter ? checks.filter(({ name }) => filter.test(name)) : checks;
+  if (filter) {
+    const selectedNames = new Set(selectedChecks.map(({ name }) => name));
+    const pendingNames = [...selectedNames];
+    while (pendingNames.length > 0) {
+      const currentName = pendingNames.pop();
+      const current = checks.find(({ name }) => name === currentName);
+      for (const requiredName of current.requires) {
+        if (!checks.some(({ name }) => name === requiredName)) {
+          throw new Error(`Browser check prerequisite not found: ${requiredName}`);
+        }
+        if (!selectedNames.has(requiredName)) {
+          selectedNames.add(requiredName);
+          pendingNames.push(requiredName);
+        }
+      }
+    }
+    selectedChecks = checks.filter(({ name }) => selectedNames.has(name));
+  }
   if (selectedChecks.length === 0) throw new Error("PRISM_UI_CHECK_FILTER matched no browser checks");
   console.log(`CHECKS ${selectedChecks.length} (${filter ? "filtered" : "complete"})`);
   for (const { name, run } of selectedChecks) {
