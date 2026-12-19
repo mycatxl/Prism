@@ -557,7 +557,7 @@ export function InspectorDrawer({ open, onOpenChange, title, eyebrow, children, 
   );
 }
 
-export function ConfirmDrawer({ open, onOpenChange, title, eyebrow, message, cancelLabel, confirmLabel, loading = false, onConfirm }: {
+export function ConfirmDrawer({ open, onOpenChange, title, eyebrow, message, cancelLabel, confirmLabel, loading = false, onConfirm, restoreFocusTargetRef }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: ReactNode;
@@ -567,9 +567,10 @@ export function ConfirmDrawer({ open, onOpenChange, title, eyebrow, message, can
   confirmLabel: ReactNode;
   loading?: boolean;
   onConfirm: () => void;
+  restoreFocusTargetRef?: RefObject<HTMLElement | null>;
 }) {
   return (
-    <InspectorDrawer open={open} onOpenChange={onOpenChange} width="sm" dismissible={!loading} title={title} eyebrow={eyebrow} footer={<><ControlButton variant="ghost" size="sm" onPress={() => onOpenChange(false)} isDisabled={loading}>{cancelLabel}</ControlButton><ControlButton variant="danger" size="sm" onPress={onConfirm} loading={loading}>{confirmLabel}</ControlButton></>}>
+    <InspectorDrawer open={open} onOpenChange={onOpenChange} restoreFocusTargetRef={restoreFocusTargetRef} width="sm" dismissible={!loading} title={title} eyebrow={eyebrow} footer={<><ControlButton variant="ghost" size="sm" onPress={() => onOpenChange(false)} isDisabled={loading}>{cancelLabel}</ControlButton><ControlButton variant="danger" size="sm" onPress={onConfirm} loading={loading}>{confirmLabel}</ControlButton></>}>
       <p className="workspace-confirm-copy">{message}</p>
     </InspectorDrawer>
   );
