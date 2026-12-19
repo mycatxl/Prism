@@ -30,7 +30,7 @@ Prism は、単一ポートで HTTP/HTTPS プロキシ、SOCKS5、リバース�
 
 ### ローカルビルド
 
-必要なもの：Go **1.27.0 以上**、Node.js **22.12.0 以上**、npm、make。ビルド時に Web コンソールを生成し、Go バイナリに埋め込みます。
+必要なもの：Go **1.27.5 以上**、Node.js **22.12.0 以上**、npm、make。ビルド時に Web コンソールを生成し、Go バイナリに埋め込みます。
 
 ```bash
 make build VERSION=v0.6.0

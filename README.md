@@ -33,7 +33,7 @@ The Default platform sets no minimum purity score, while still requiring current
 
 ### Local build
 
-Requires Go **1.27.0+**, Node.js **22.12.0+**, npm and make. The build installs frontend dependencies, bundles the console and embeds it in the Go binary.
+Requires Go **1.27.5+**, Node.js **22.12.0+**, npm and make. The build installs frontend dependencies, bundles the console and embeds it in the Go binary.
 
 ```bash
 make build VERSION=v0.6.0

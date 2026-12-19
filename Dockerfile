@@ -9,7 +9,7 @@ RUN npm ci
 COPY internal/api/web/ ./
 RUN npm run build
 
-FROM --platform=$BUILDPLATFORM golang:1.27.0-alpine AS go-builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS go-builder
 WORKDIR /src
 
 COPY go.mod go.sum ./
