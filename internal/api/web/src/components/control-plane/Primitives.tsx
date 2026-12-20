@@ -501,7 +501,7 @@ export function DetailFact({ label, value, mono = false }: { label: ReactNode; v
   return <div className="workspace-detail-fact"><dt>{label}</dt><dd className={mono ? "is-mono" : undefined}>{value}</dd></div>;
 }
 
-export function InspectorDrawer({ open, onOpenChange, title, eyebrow, children, footer, width = "lg", dismissible = true, restoreFocusTargetRef }: {
+export function InspectorDrawer({ open, onOpenChange, title, eyebrow, children, footer, width = "lg", dismissible = true, restoreFocusTargetRef, restoreFocusTarget }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: ReactNode;
@@ -511,6 +511,7 @@ export function InspectorDrawer({ open, onOpenChange, title, eyebrow, children, 
   width?: "sm" | "md" | "lg";
   dismissible?: boolean;
   restoreFocusTargetRef?: RefObject<HTMLElement | null>;
+  restoreFocusTarget?: () => HTMLElement | null;
 }) {
   const context = typeof eyebrow === "string" ? null : eyebrow;
   const restoreFocusRef = useRef<HTMLElement | null>(null);
@@ -529,33 +530,20 @@ export function InspectorDrawer({ open, onOpenChange, title, eyebrow, children, 
           onOpenAutoFocus={() => {
             const active = document.activeElement;
             restoreFocusRef.current = active instanceof HTMLElement && active !== document.body ? active : null;
-            const trace = (window as Window & { __prismFocusTrace?: Array<Record<string, unknown>> }).__prismFocusTrace;
-            if (trace && location.pathname.endsWith("/ops/rules")) trace.push({ phase: "open", active: active instanceof HTMLElement ? { tag: active.tagName, label: active.getAttribute("aria-label"), connected: active.isConnected } : null });
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            const explicitTarget = restoreFocusTargetRef?.current;
+            const explicitTarget = restoreFocusTarget?.() ?? restoreFocusTargetRef?.current;
             const target = explicitTarget ?? restoreFocusRef.current;
             const closingPanel = event.currentTarget as HTMLElement;
-            const trace = (window as Window & { __prismFocusTrace?: Array<Record<string, unknown>> }).__prismFocusTrace;
-            const describe = (element: Element | null) => element instanceof HTMLElement ? { tag: element.tagName, label: element.getAttribute("aria-label"), connected: element.isConnected } : null;
-            if (trace && location.pathname.endsWith("/ops/rules")) trace.push({ phase: "close", explicit: Boolean(explicitTarget), target: describe(target), disabled: target?.hasAttribute("disabled") ?? null });
             restoreFocusRef.current = null;
-            if (!target?.isConnected || target.hasAttribute("disabled")) {
-              if (trace && location.pathname.endsWith("/ops/rules")) trace.push({ phase: "skip-target" });
-              return;
-            }
+            if (!target?.isConnected || target.hasAttribute("disabled")) return;
             requestAnimationFrame(() => {
               const ownerDocument = target.ownerDocument;
               const activeElement = ownerDocument.activeElement;
               const focusStayedInsideClosingPanel = activeElement && closingPanel.contains(activeElement);
-              if (trace && location.pathname.endsWith("/ops/rules")) trace.push({ phase: "frame", active: describe(activeElement), target: describe(target), explicit: Boolean(explicitTarget) });
-              if (!explicitTarget && activeElement && activeElement !== target && activeElement !== ownerDocument.body && activeElement !== ownerDocument.documentElement && !focusStayedInsideClosingPanel) {
-                if (trace && location.pathname.endsWith("/ops/rules")) trace.push({ phase: "skip-moved" });
-                return;
-              }
+              if (!explicitTarget && activeElement && activeElement !== target && activeElement !== ownerDocument.body && activeElement !== ownerDocument.documentElement && !focusStayedInsideClosingPanel) return;
               target.focus({ preventScroll: true });
-              if (trace && location.pathname.endsWith("/ops/rules")) trace.push({ phase: "focused", active: describe(ownerDocument.activeElement), target: describe(target) });
             });
           }}
         >
@@ -571,7 +559,7 @@ export function InspectorDrawer({ open, onOpenChange, title, eyebrow, children, 
   );
 }
 
-export function ConfirmDrawer({ open, onOpenChange, title, eyebrow, message, cancelLabel, confirmLabel, loading = false, onConfirm, restoreFocusTargetRef }: {
+export function ConfirmDrawer({ open, onOpenChange, title, eyebrow, message, cancelLabel, confirmLabel, loading = false, onConfirm, restoreFocusTarget }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: ReactNode;
@@ -581,10 +569,10 @@ export function ConfirmDrawer({ open, onOpenChange, title, eyebrow, message, can
   confirmLabel: ReactNode;
   loading?: boolean;
   onConfirm: () => void;
-  restoreFocusTargetRef?: RefObject<HTMLElement | null>;
+  restoreFocusTarget?: () => HTMLElement | null;
 }) {
   return (
-    <InspectorDrawer open={open} onOpenChange={onOpenChange} restoreFocusTargetRef={restoreFocusTargetRef} width="sm" dismissible={!loading} title={title} eyebrow={eyebrow} footer={<><ControlButton variant="ghost" size="sm" onPress={() => onOpenChange(false)} isDisabled={loading}>{cancelLabel}</ControlButton><ControlButton variant="danger" size="sm" onPress={onConfirm} loading={loading}>{confirmLabel}</ControlButton></>}>
+    <InspectorDrawer open={open} onOpenChange={onOpenChange} restoreFocusTarget={restoreFocusTarget} width="sm" dismissible={!loading} title={title} eyebrow={eyebrow} footer={<><ControlButton variant="ghost" size="sm" onPress={() => onOpenChange(false)} isDisabled={loading}>{cancelLabel}</ControlButton><ControlButton variant="danger" size="sm" onPress={onConfirm} loading={loading}>{confirmLabel}</ControlButton></>}>
       <p className="workspace-confirm-copy">{message}</p>
     </InspectorDrawer>
   );
