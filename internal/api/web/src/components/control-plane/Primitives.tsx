@@ -532,7 +532,8 @@ export function InspectorDrawer({ open, onOpenChange, title, eyebrow, children, 
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            const target = restoreFocusTargetRef?.current ?? restoreFocusRef.current;
+            const explicitTarget = restoreFocusTargetRef?.current;
+            const target = explicitTarget ?? restoreFocusRef.current;
             const closingPanel = event.currentTarget as HTMLElement;
             restoreFocusRef.current = null;
             if (!target?.isConnected || target.hasAttribute("disabled")) return;
@@ -540,7 +541,7 @@ export function InspectorDrawer({ open, onOpenChange, title, eyebrow, children, 
               const ownerDocument = target.ownerDocument;
               const activeElement = ownerDocument.activeElement;
               const focusStayedInsideClosingPanel = activeElement && closingPanel.contains(activeElement);
-              if (activeElement && activeElement !== target && activeElement !== ownerDocument.body && activeElement !== ownerDocument.documentElement && !focusStayedInsideClosingPanel) return;
+              if (!explicitTarget && activeElement && activeElement !== target && activeElement !== ownerDocument.body && activeElement !== ownerDocument.documentElement && !focusStayedInsideClosingPanel) return;
               target.focus({ preventScroll: true });
             });
           }}
