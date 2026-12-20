@@ -79,9 +79,22 @@ export function registerPanelTaskChecks(check) {
     await expect(page.locator(".toast-item").filter({ hasText: "已保存" })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(row).toContainText("X-Workflow-Edited");
+    await page.evaluate(() => {
+      window.__prismFocusTrace = [];
+      document.addEventListener("focusin", (event) => {
+        const target = event.target;
+        window.__prismFocusTrace.push({ phase: "focusin", tag: target instanceof HTMLElement ? target.tagName : null, label: target instanceof HTMLElement ? target.getAttribute("aria-label") : null });
+      });
+    });
     await row.getByRole("button", { name: "删除", exact: true }).click();
     await dialog.getByRole("button", { name: "取消", exact: true }).click();
-    await expect(row.getByRole("button", { name: "删除", exact: true })).toBeFocused();
+    console.log("RULE_FOCUS_TRACE " + JSON.stringify(await page.evaluate(() => ({ trace: window.__prismFocusTrace, active: document.activeElement instanceof HTMLElement ? { tag: document.activeElement.tagName, label: document.activeElement.getAttribute("aria-label"), connected: document.activeElement.isConnected } : null }))));
+    try {
+      await expect(row.getByRole("button", { name: "删除", exact: true })).toBeFocused();
+    } catch (error) {
+      console.log("RULE_FOCUS_TRACE_AFTER " + JSON.stringify(await page.evaluate(() => ({ trace: window.__prismFocusTrace, active: document.activeElement instanceof HTMLElement ? { tag: document.activeElement.tagName, label: document.activeElement.getAttribute("aria-label"), connected: document.activeElement.isConnected } : null }))));
+      throw error;
+    }
     await row.getByRole("button", { name: "删除", exact: true }).click();
     await dialog.getByRole("button", { name: "确认删除", exact: true }).click();
     await expect(row).toHaveCount(0);

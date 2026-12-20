@@ -529,20 +529,33 @@ export function InspectorDrawer({ open, onOpenChange, title, eyebrow, children, 
           onOpenAutoFocus={() => {
             const active = document.activeElement;
             restoreFocusRef.current = active instanceof HTMLElement && active !== document.body ? active : null;
+            const trace = (window as Window & { __prismFocusTrace?: Array<Record<string, unknown>> }).__prismFocusTrace;
+            if (trace && location.pathname.endsWith("/ops/rules")) trace.push({ phase: "open", active: active instanceof HTMLElement ? { tag: active.tagName, label: active.getAttribute("aria-label"), connected: active.isConnected } : null });
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             const explicitTarget = restoreFocusTargetRef?.current;
             const target = explicitTarget ?? restoreFocusRef.current;
             const closingPanel = event.currentTarget as HTMLElement;
+            const trace = (window as Window & { __prismFocusTrace?: Array<Record<string, unknown>> }).__prismFocusTrace;
+            const describe = (element: Element | null) => element instanceof HTMLElement ? { tag: element.tagName, label: element.getAttribute("aria-label"), connected: element.isConnected } : null;
+            if (trace && location.pathname.endsWith("/ops/rules")) trace.push({ phase: "close", explicit: Boolean(explicitTarget), target: describe(target), disabled: target?.hasAttribute("disabled") ?? null });
             restoreFocusRef.current = null;
-            if (!target?.isConnected || target.hasAttribute("disabled")) return;
+            if (!target?.isConnected || target.hasAttribute("disabled")) {
+              if (trace && location.pathname.endsWith("/ops/rules")) trace.push({ phase: "skip-target" });
+              return;
+            }
             requestAnimationFrame(() => {
               const ownerDocument = target.ownerDocument;
               const activeElement = ownerDocument.activeElement;
               const focusStayedInsideClosingPanel = activeElement && closingPanel.contains(activeElement);
-              if (!explicitTarget && activeElement && activeElement !== target && activeElement !== ownerDocument.body && activeElement !== ownerDocument.documentElement && !focusStayedInsideClosingPanel) return;
+              if (trace && location.pathname.endsWith("/ops/rules")) trace.push({ phase: "frame", active: describe(activeElement), target: describe(target), explicit: Boolean(explicitTarget) });
+              if (!explicitTarget && activeElement && activeElement !== target && activeElement !== ownerDocument.body && activeElement !== ownerDocument.documentElement && !focusStayedInsideClosingPanel) {
+                if (trace && location.pathname.endsWith("/ops/rules")) trace.push({ phase: "skip-moved" });
+                return;
+              }
               target.focus({ preventScroll: true });
+              if (trace && location.pathname.endsWith("/ops/rules")) trace.push({ phase: "focused", active: describe(ownerDocument.activeElement), target: describe(target) });
             });
           }}
         >
